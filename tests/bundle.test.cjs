@@ -20,6 +20,7 @@ test("the distributed module registers all cards and their editor", () => {
     assert.ok(elements.has(name), `${name} was not registered`);
   }
   assert.equal(context.window.customCards.length, 3);
+  assert.ok(context.window.customCards.every((card) => card.preview === true));
 });
 
 function editorClass() {
@@ -99,6 +100,24 @@ test("the mode editor only offers recognised controllers and hot water, retainin
   states["climate.house"] = { attributes: {} };
   editor.hass = { states };
   assert.deepEqual(options(), ["", "climate.saved", "climate.barn", "water_heater.evo"]);
+});
+
+test("mode and zone previews choose available Evohome entities", () => {
+  const classes = editorClass();
+  const Mode = classes.get("evohome-mode-card");
+  const Zone = classes.get("evohome-zone-card");
+  const hass = { states: {
+    "climate.offline": { state: "unavailable", attributes: { status: { system_id: "1" } } },
+    "climate.controller": { state: "heat", attributes: { status: { system_id: "2" } } },
+    "climate.zone": { state: "heat", attributes: { status: { zone_id: "3" } } },
+    "climate.other": { state: "heat", attributes: {} },
+    "water_heater.hot": { state: "auto", attributes: { status: { dhw_id: "4" } } },
+  } };
+  assert.equal(Mode.getStubConfig(hass, ["climate.offline", "climate.zone"], ["climate.controller"]).entity, "climate.controller");
+  assert.equal(Zone.getStubConfig(hass, ["climate.offline", "climate.controller"], ["climate.zone"]).entity, "climate.zone");
+  assert.equal(Mode.getStubConfig({ states: { "water_heater.hot": hass.states["water_heater.hot"] } }).entity, "water_heater.hot");
+  assert.equal(Mode.getStubConfig().entity, "");
+  assert.equal(Zone.getStubConfig().entity, "");
 });
 
 test("new schedule cards select recognised zones and hot water across systems", () => {

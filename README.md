@@ -67,7 +67,9 @@ Home Assistant if you have just created the `www` directory.
 ## Add cards
 
 Edit a dashboard, choose **Add card**, and search for **Evohome**. Select the
-mode, zone or schedule card and use its visual editor to choose entities.
+mode, zone or schedule card and use its visual editor to choose entities. The
+picker shows live previews when recognised entities are available; the
+schedule preview reads a schedule from Evohome Plus.
 
 - A mode card uses a controller or hot-water entity. Its entity list shows
   recognised Evohome controllers and hot water; an existing selection remains

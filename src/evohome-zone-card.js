@@ -5,8 +5,14 @@ class EvohomeZoneCard extends HTMLElement {
     return editor;
   }
 
-  static getStubConfig() {
-    return { entity: "" };
+  static getStubConfig(hass, entities = [], entitiesFallback = []) {
+    const ids = [...entities, ...entitiesFallback, ...Object.keys(hass?.states || {}).sort()];
+    const scheduleCard = customElements.get("evohome-schedule-card");
+    const entity = ids.find((id) =>
+      id.startsWith("climate.") && scheduleCard.isScheduleEntity(hass, id) &&
+      !["unknown", "unavailable"].includes(hass.states[id].state)
+    );
+    return { entity: entity || "" };
   }
 
   constructor() {
@@ -937,4 +943,5 @@ window.customCards.push({
   type: "evohome-zone-card",
   name: "Evohome Zone Card",
   description: "Compact Evohome zone card with smooth slide-down temperature/heat history drawer, status overlays, and live remote sync",
+  preview: true,
 });

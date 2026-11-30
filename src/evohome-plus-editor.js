@@ -60,10 +60,7 @@ class EvohomePlusCardEditor extends HTMLElement {
   }
 
   _isModeEntity(id) {
-    const status = this._hass?.states?.[id]?.attributes?.status;
-    if (!status || typeof status !== "object") return false;
-    return (id.startsWith("climate.") && Object.prototype.hasOwnProperty.call(status, "system_id")) ||
-      (id.startsWith("water_heater.") && Object.prototype.hasOwnProperty.call(status, "dhw_id"));
+    return customElements.get("evohome-mode-card").isModeEntity(this._hass, id);
   }
 
   _isScheduleEntity(id) {

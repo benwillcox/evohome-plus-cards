@@ -796,4 +796,5 @@ window.customCards.push({
   type: "evohome-schedule-card",
   name: "Evohome Native Schedule Card",
   description: "Read and write native 7-day schedules stored on Honeywell Evohome controllers",
+  preview: true,
 });

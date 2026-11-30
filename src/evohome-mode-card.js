@@ -32,8 +32,20 @@ class EvohomeModeCard extends HTMLElement {
     return editor;
   }
 
-  static getStubConfig() {
-    return { entity: "" };
+  static isModeEntity(hass, id) {
+    const status = hass?.states?.[id]?.attributes?.status;
+    if (!status || typeof status !== "object") return false;
+    return (id.startsWith("climate.") && Object.prototype.hasOwnProperty.call(status, "system_id")) ||
+      (id.startsWith("water_heater.") && Object.prototype.hasOwnProperty.call(status, "dhw_id"));
+  }
+
+  static getStubConfig(hass, entities = [], entitiesFallback = []) {
+    const ids = [...entities, ...entitiesFallback, ...Object.keys(hass?.states || {}).sort()];
+    const candidates = ids.filter((id) =>
+      EvohomeModeCard.isModeEntity(hass, id) &&
+      !["unknown", "unavailable"].includes(hass.states[id].state)
+    );
+    return { entity: candidates.find((id) => id.startsWith("climate.")) || candidates[0] || "" };
   }
 
   constructor() {
@@ -787,4 +799,5 @@ window.customCards.push({
   type: "evohome-mode-card",
   name: "Evohome Mode Card",
   description: "Header-styled Evohome system mode and hot water control card with press-and-hold numeric duration popup and optimistic updates",
+  preview: true,
 });
