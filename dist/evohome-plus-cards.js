@@ -1587,7 +1587,7 @@ class EvohomeZoneCard extends HTMLElement {
       });
   }
 
-  _setSetpoint(newTemp, forcePreset = null) {
+  _setSetpoint(newTemp) {
     const server = this._getServerValues();
     if (server.targetTemp == null) return;
     const clamped = Math.max(
@@ -1595,21 +1595,14 @@ class EvohomeZoneCard extends HTMLElement {
       Math.min(server.maxTemp, Math.round(Number(newTemp) * 2) / 2)
     );
     const currentPreset = this._optimistic?.presetMode ?? server.presetMode;
-    const nextPreset =
-      forcePreset || (currentPreset === "none" ? "temporary" : currentPreset);
+    const nextPreset = currentPreset === "none" ? "temporary" : currentPreset;
 
-    this._applyOptimistic({ targetTemp: clamped, presetMode: nextPreset }, async () => {
-      await this._hass.callService("climate", "set_temperature", {
+    this._applyOptimistic({ targetTemp: clamped, presetMode: nextPreset }, () =>
+      this._hass.callService("climate", "set_temperature", {
         entity_id: this._config.entity,
         temperature: clamped,
-      });
-      if (forcePreset) {
-        await this._hass.callService("climate", "set_preset_mode", {
-          entity_id: this._config.entity,
-          preset_mode: forcePreset,
-        });
-      }
-    });
+      })
+    );
   }
 
   _setPreset(mode) {
@@ -1629,7 +1622,13 @@ class EvohomeZoneCard extends HTMLElement {
       this._render();
       return;
     }
-    this._setSetpoint(server.offTemp, "permanent");
+    if (server.targetTemp == null) return;
+    this._applyOptimistic({ targetTemp: server.offTemp, presetMode: "permanent" }, () =>
+      this._hass.callService("evohome", "set_zone_override", {
+        entity_id: this._config.entity,
+        setpoint: server.offTemp,
+      })
+    );
   }
 
   _setExpandedState(nextExpanded) {

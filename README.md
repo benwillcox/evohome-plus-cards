@@ -94,7 +94,8 @@ continue to work. Existing YAML `name` settings remain supported.
 With the updated Evohome Plus integration set up through the UI, the Off button
 uses the shared temperature configured under **Settings > Devices & services >
 Evohome Plus > Configure** (default 5°C; adjustable to 10°C). It sets a
-permanent override and may still heat the zone to maintain that temperature.
+permanent override in a single Evohome action and may still heat the zone to
+maintain that temperature.
 A legacy YAML `min` value takes precedence. Without the integration setting,
 the card uses the zone's minimum temperature, as before. If the setting is
 unavailable or outside a zone's limits, Off reports an error instead of sending

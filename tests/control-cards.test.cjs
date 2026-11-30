@@ -108,7 +108,7 @@ test("zone Off uses the shared setting, retaining legacy min and rejecting inval
     "sensor.renamed": { state: "10", attributes: { evohome_plus_setting: "off_temperature" } },
   } };
   const calls = [];
-  card._setSetpoint = (...args) => calls.push(args);
+  card._applyOptimistic = (patch) => calls.push([patch.targetTemp, patch.presetMode]);
   card._render = () => {};
   card._setOff();
   assert.deepEqual(calls, [[10, "permanent"]]);
@@ -136,6 +136,31 @@ test("zone Off uses the shared setting, retaining legacy min and rejecting inval
   delete card._hass.entities;
   card._setOff();
   assert.deepEqual(calls[2], [5, "permanent"]);
+});
+
+test("zone Off sends its setpoint and permanent override in one action", async () => {
+  const Zone = cardClass("evohome-zone-card");
+  const card = new Zone();
+  card._config = { entity: "climate.living", min: null, demandEntity: null };
+  card._hass = { states: {
+    "climate.living": { state: "heat", attributes: {
+      temperature: 19, min_temp: 5, max_temp: 35, preset_mode: "temporary",
+    } },
+    "sensor.setting": { state: "10", attributes: { evohome_plus_setting: "off_temperature" } },
+  } };
+  const calls = [];
+  card._hass.callService = async (domain, service, data) => {
+    calls.push({ domain, service, data: { ...data } });
+  };
+  let action;
+  card._applyOptimistic = (_patch, run) => { action = run(); };
+  card._setOff();
+  await action;
+  assert.deepEqual(calls, [{
+    domain: "evohome",
+    service: "set_zone_override",
+    data: { entity_id: "climate.living", setpoint: 10 },
+  }]);
 });
 
 test("multi-zone cards retain separate child instances, settings and updates", () => {
