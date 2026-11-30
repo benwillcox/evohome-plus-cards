@@ -35,17 +35,20 @@ function editorClass() {
   const context = {
     HTMLElement: Element,
     document: { createElement: (tag) => new Element(tag) },
-    customElements: { define: (name, element) => elements.set(name, element) },
+    customElements: {
+      define: (name, element) => elements.set(name, element),
+      get: (name) => elements.get(name),
+    },
     CustomEvent: class { constructor(type, options) { this.type = type; this.detail = options.detail; } },
     window: {},
   };
   const bundle = path.join(__dirname, "..", "dist", "evohome-plus-cards.js");
   vm.runInNewContext(fs.readFileSync(bundle, "utf8"), context);
-  return elements.get("evohome-plus-card-editor");
+  return elements;
 }
 
 test("the mode editor hides preset fallback and preserves existing settings", () => {
-  const Editor = editorClass();
+  const Editor = editorClass().get("evohome-plus-card-editor");
   const editor = new Editor();
   editor.cardType = "mode";
   editor.setConfig({ entity: "climate.home", use_preset_fallback: true });
@@ -60,7 +63,7 @@ test("the mode editor hides preset fallback and preserves existing settings", ()
 });
 
 test("the mode editor only offers recognised controllers and hot water, retaining existing selections", () => {
-  const Editor = editorClass();
+  const Editor = editorClass().get("evohome-plus-card-editor");
   const editor = new Editor();
   editor.cardType = "mode";
   editor.setConfig({ entity: "climate.saved" });
@@ -81,4 +84,51 @@ test("the mode editor only offers recognised controllers and hot water, retainin
   states["climate.house"] = { attributes: {} };
   editor.hass = { states };
   assert.deepEqual(options(), ["", "climate.saved", "climate.barn", "water_heater.evo"]);
+});
+
+test("new schedule cards select recognised zones and hot water across systems", () => {
+  const Schedule = editorClass().get("evohome-schedule-card");
+  const hass = { states: {
+    "climate.house": { attributes: { status: { system_id: "1" } } },
+    "climate.zone": { attributes: { status: { zone_id: "2" } } },
+    "climate.barn_zone": { attributes: { status: { zone_id: "3" } } },
+    "water_heater.hot": { attributes: { status: { dhw_id: "4" } } },
+    "climate.other": { attributes: {} },
+    "water_heater.other": { attributes: {} },
+  } };
+  assert.deepEqual(Array.from(Schedule.getStubConfig(hass).entities), [
+    "climate.barn_zone", "climate.zone", "water_heater.hot",
+  ]);
+  assert.deepEqual(Array.from(Schedule.getStubConfig().entities), []);
+});
+
+test("schedule editor filters entities and permits removal of old unrecognised selections", () => {
+  const Editor = editorClass().get("evohome-plus-card-editor");
+  const editor = new Editor();
+  editor.cardType = "schedule";
+  editor.setConfig({ entities: ["climate.house", { entity: "climate.zone", name: "Kitchen" }] });
+  const states = {
+    "climate.house": { attributes: { status: { system_id: "1" } } },
+    "climate.other_controller": { attributes: { status: { system_id: "2" } } },
+    "climate.zone": { attributes: { status: { zone_id: "3" } } },
+    "water_heater.hot": { attributes: { status: { dhw_id: "4" } } },
+    "climate.other": { attributes: {} },
+  };
+  editor.hass = { states };
+  const labels = () => editor.shadowRoot.children.find((child) => child.tag === "fieldset")
+    .children.filter((child) => child.tag === "label");
+  assert.deepEqual(labels().map((label) => label.children[1].textContent), [
+    "climate.house (not recognised; uncheck to remove)", "climate.zone", "water_heater.hot",
+  ]);
+  assert.deepEqual(labels().map((label) => label.children[0].checked), [true, true, false]);
+  labels()[0].children[0].checked = false;
+  labels()[0].children[0].listeners.change();
+  assert.equal(editor.event.detail.config.entities[0].name, "Kitchen");
+  assert.deepEqual(labels().map((label) => label.children[1].textContent), ["climate.zone", "water_heater.hot"]);
+
+  states["climate.other"] = { attributes: { status: { zone_id: "5" } } };
+  editor.hass = { states };
+  assert.deepEqual(labels().map((label) => label.children[1].textContent), [
+    "climate.other", "climate.zone", "water_heater.hot",
+  ]);
 });

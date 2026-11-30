@@ -57,8 +57,19 @@ class EvohomeScheduleCard extends HTMLElement {
     return editor;
   }
 
-  static getStubConfig() {
-    return { entities: [] };
+  static isScheduleEntity(hass, id) {
+    const status = hass?.states?.[id]?.attributes?.status;
+    if (!status || typeof status !== "object") return false;
+    return (id.startsWith("climate.") && Object.prototype.hasOwnProperty.call(status, "zone_id")) ||
+      (id.startsWith("water_heater.") && Object.prototype.hasOwnProperty.call(status, "dhw_id"));
+  }
+
+  static getStubConfig(hass) {
+    return {
+      entities: Object.keys(hass?.states || {})
+        .filter((id) => EvohomeScheduleCard.isScheduleEntity(hass, id))
+        .sort(),
+    };
   }
 
   constructor() {

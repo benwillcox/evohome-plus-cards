@@ -75,8 +75,9 @@ mode, zone or schedule card and use its visual editor to choose entities.
   press-and-hold.
 - A zone card uses a climate zone. Heat demand may be estimated when no demand
   entity or HVAC action is available; configure a demand entity if you have one.
-- A schedule card can include multiple zones and hot-water entities and needs
-  the Evohome Plus integration to be set up.
+- A new schedule card selects all recognised Evohome zones and hot-water
+  entities by default; you can change the selection. It needs the Evohome Plus
+  integration to be set up.
 
 For examples, see the
 [sample dashboard](https://github.com/benwillcox/evohome-plus/blob/master/examples/sample-evohome-views.yaml)

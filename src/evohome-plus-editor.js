@@ -15,7 +15,7 @@ class EvohomePlusCardEditor extends HTMLElement {
   set hass(hass) {
     this._hass = hass;
     const ids = Object.keys(hass?.states || {}).sort().map((id) =>
-      `${id}:${this._isModeEntity(id)}:${hass.states[id].attributes?.friendly_name || ""}`
+      `${id}:${this._isModeEntity(id)}:${this._isScheduleEntity(id)}:${hass.states[id].attributes?.friendly_name || ""}`
     ).join(",");
     if (ids !== this._entityIds) {
       this._entityIds = ids;
@@ -66,6 +66,10 @@ class EvohomePlusCardEditor extends HTMLElement {
       (id.startsWith("water_heater.") && Object.prototype.hasOwnProperty.call(status, "dhw_id"));
   }
 
+  _isScheduleEntity(id) {
+    return customElements.get("evohome-schedule-card").isScheduleEntity(this._hass, id);
+  }
+
   _entitySelect(name, label, domains, filter = null) {
     const select = document.createElement("select");
     const current = this._config[name] || "";
@@ -93,8 +97,7 @@ class EvohomePlusCardEditor extends HTMLElement {
     ]));
     const ids = new Set([
       ...selected.keys(),
-      ...Object.keys(this._hass?.states || {}).filter((id) =>
-        id.startsWith("climate.") || id.startsWith("water_heater.")),
+      ...Object.keys(this._hass?.states || {}).filter((id) => this._isScheduleEntity(id)),
     ]);
     const fieldset = document.createElement("fieldset");
     const legend = document.createElement("legend");
@@ -110,10 +113,12 @@ class EvohomePlusCardEditor extends HTMLElement {
       const text = document.createElement("span");
       const friendly = this._hass?.states?.[id]?.attributes?.friendly_name;
       text.textContent = friendly ? `${friendly} (${id})` : id;
+      if (!this._isScheduleEntity(id)) text.textContent += " (not recognised; uncheck to remove)";
       input.addEventListener("change", () => {
         const values = Array.isArray(this._config.entities) ? this._config.entities : [];
         const remaining = values.filter((item) => (typeof item === "string" ? item : item.entity) !== id);
         this._change("entities", input.checked ? [...remaining, id] : remaining);
+        if (!input.checked && !this._isScheduleEntity(id)) this._render();
       });
       label.append(input, text);
       fieldset.append(label);
