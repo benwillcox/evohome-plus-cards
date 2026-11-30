@@ -77,7 +77,7 @@ mode, zone or schedule card and use its visual editor to choose entities.
   the Evohome Plus integration to be set up.
 
 For examples, see the
-[sample dashboard](https://github.com/benwillcox/evohome-plus/blob/main/examples/sample-evohome-views.yaml)
+[sample dashboard](https://github.com/benwillcox/evohome-plus/blob/master/examples/sample-evohome-views.yaml)
 and replace the placeholder entity IDs with your own.
 
 If dashboard resources are managed in YAML, Marketplace cannot register the
