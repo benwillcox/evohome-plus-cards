@@ -62,6 +62,21 @@ test("the mode editor hides preset fallback and preserves existing settings", ()
   assert.equal(editor.event.detail.config.title, "Heating");
 });
 
+test("mode and zone editors hide the icon field and preserve existing icons", () => {
+  const Editor = editorClass().get("evohome-plus-card-editor");
+  for (const cardType of ["mode", "zone"]) {
+    const editor = new Editor();
+    editor.cardType = cardType;
+    editor.setConfig({ entity: "climate.home", icon: "mdi:home" });
+    const labels = editor.shadowRoot.children.filter((child) => child.tag === "label");
+    assert.equal(labels.some((label) => label.children[0].textContent.startsWith("Icon")), false);
+    const displayName = labels.find((label) => label.children[0].textContent === "Display name").children[1];
+    displayName.value = "Heating";
+    displayName.listeners.change();
+    assert.equal(editor.event.detail.config.icon, "mdi:home");
+  }
+});
+
 test("the mode editor only offers recognised controllers and hot water, retaining existing selections", () => {
   const Editor = editorClass().get("evohome-plus-card-editor");
   const editor = new Editor();

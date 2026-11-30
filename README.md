@@ -79,6 +79,8 @@ mode, zone or schedule card and use its visual editor to choose entities.
   entities by default; you can change the selection. It needs the Evohome Plus
   integration to be set up.
 
+Mode and zone card icons can be customised using `icon` in the YAML editor.
+
 For examples, see the
 [sample dashboard](https://github.com/benwillcox/evohome-plus/blob/master/examples/sample-evohome-views.yaml)
 and replace the placeholder entity IDs with your own.

@@ -148,7 +148,6 @@ class EvohomePlusCardEditor extends HTMLElement {
         this.cardType === "zone" ? ["climate"] : ["climate", "water_heater"],
         this.cardType === "mode" ? (id) => this._isModeEntity(id) : null);
       this._textField(this.cardType === "zone" ? "name" : "title", "Display name");
-      this._textField("icon", "Icon (for example mdi:radiator)");
       if (this.cardType === "zone") {
         this._entitySelect("demand_entity", "Heat demand entity (optional)", null);
         this._textField("step", "Temperature step", "number");
