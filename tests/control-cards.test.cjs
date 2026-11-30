@@ -16,18 +16,49 @@ function cardClass(name) {
   return cards.get(name);
 }
 
-test("zone heating indication respects an explicit idle HVAC action", () => {
+test("zone heat icon follows the original temperature comparison and demand override", () => {
   const Zone = cardClass("evohome-zone-card");
   const card = new Zone();
-  card._config = { entity: "climate.living", demandEntity: null };
+  card._config = { entity: "climate.living", demandEntity: null, icon: "mdi:radiator" };
   card._hass = { states: { "climate.living": {
     state: "heat",
     attributes: { current_temperature: 19, temperature: 20, hvac_action: "idle" },
   } } };
-  assert.equal(card._getServerValues().isCallingHeat, false);
-  delete card._hass.states["climate.living"].attributes.hvac_action;
-  assert.equal(card._getServerValues().estimatedHeat, true);
   assert.equal(card._getServerValues().isCallingHeat, true);
+  card.shadowRoot = { querySelector: () => null, querySelectorAll: () => [] };
+  card._render();
+  assert.match(card.shadowRoot.innerHTML, /title="Calling for heat"><ha-icon icon="mdi:fire"/);
+  assert.doesNotMatch(card.shadowRoot.innerHTML, /Heating demand estimated/);
+
+  const zone = card._hass.states["climate.living"];
+  zone.attributes.current_temperature = 20;
+  assert.equal(card._getServerValues().isCallingHeat, false);
+  zone.attributes.hvac_action = "heating";
+  assert.equal(card._getServerValues().isCallingHeat, true);
+  zone.attributes.hvac_action = "idle";
+  zone.attributes.current_temperature = 19;
+  zone.state = "off";
+  assert.equal(card._getServerValues().isCallingHeat, false);
+  zone.state = "heat";
+  card._config.demandEntity = "sensor.demand";
+  card._hass.states["sensor.demand"] = { state: "off" };
+  assert.equal(card._getServerValues().isCallingHeat, false);
+  card._hass.states["sensor.demand"].state = "on";
+  assert.equal(card._getServerValues().isCallingHeat, true);
+});
+
+test("zone heat history uses the same temperature comparison", async () => {
+  const Zone = cardClass("evohome-zone-card");
+  const card = new Zone();
+  card._config = { entity: "climate.living", demandEntity: null };
+  card._render = () => {};
+  card._hass = { callWS: async () => ({ "climate.living": [
+    { lu: 1, s: "heat", a: { current_temperature: 19, temperature: 20, hvac_action: "idle" } },
+    { lu: 2, s: "heat", a: { current_temperature: 20, temperature: 20, hvac_action: "idle" } },
+    { lu: 3, s: "off", a: { current_temperature: 19, temperature: 20 } },
+  ] }) };
+  await card._ensureHistory(24);
+  assert.deepEqual(Array.from(card._historyCache["24"].points, (point) => point.calling), [true, false, false]);
 });
 
 test("an off zone shows its actual target while retaining the Off indicator", () => {

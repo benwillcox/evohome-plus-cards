@@ -265,7 +265,6 @@ class EvohomePlusCardEditor extends HTMLElement {
       this._scheduleEntities();
     } else if (this.cardType === "zone") {
       this._zoneEntities();
-      this._textField("name", "Display name");
     } else {
       this._entitySelect("entity", "System or hot water entity",
         ["climate", "water_heater"], (id) => this._isModeEntity(id));

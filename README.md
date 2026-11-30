@@ -68,8 +68,8 @@ Home Assistant if you have just created the `www` directory.
 
 Edit a dashboard, choose **Add card**, and search for **Evohome**. Select the
 mode, zone or schedule card and use its visual editor to choose entities. The
-picker shows live previews when recognised entities are available; the
-schedule preview reads a schedule from Evohome Plus.
+picker shows live previews for the mode and zone cards when recognised
+entities are available.
 
 - A mode card uses a controller or hot-water entity. Its entity list shows
   recognised Evohome controllers and hot water; an existing selection remains
@@ -77,19 +77,17 @@ schedule preview reads a schedule from Evohome Plus.
   press-and-hold.
 - A zone card can show one or more recognised climate zones, with independent
   controls and history. Add zones in the editor and drag them into order, or
-  use the move buttons. Existing single-zone configurations still work. If
-  neither a demand entity nor an HVAC action is available, the card estimates
-  heat demand by comparing the current and target temperatures; this is not a
-  confirmed heating demand.
+  use the move buttons. Existing single-zone configurations still work. Unless
+  a demand entity is configured, the heat icon and history use the HVAC action
+  or a comparison of current and target temperatures. The temperature
+  comparison is an estimate, not confirmed heating demand.
 - A new schedule card selects all recognised Evohome zones and hot-water
-  entities by default; you can change the selection. It shows a compact view of
-  one day and expands to the full weekly editor. It needs the Evohome Plus
+  entities by default; you can change the selection. It needs the Evohome Plus
   integration to be set up.
 
 Mode and zone card icons can be customised using `icon` in the YAML editor.
 Existing zone-card `demand_entity`, `step`, `min`, and `max` YAML settings
-continue to work. A zone card's display name applies to its original entity,
-or the first zone if there is no original entity.
+continue to work. Existing YAML `name` settings remain supported.
 
 ### Zone Off button
 

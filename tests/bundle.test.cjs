@@ -20,7 +20,9 @@ test("the distributed module registers all cards and their editor", () => {
     assert.ok(elements.has(name), `${name} was not registered`);
   }
   assert.equal(context.window.customCards.length, 3);
-  assert.ok(context.window.customCards.every((card) => card.preview === true));
+  assert.equal(context.window.customCards.find((card) => card.type === "evohome-mode-card").preview, true);
+  assert.equal(context.window.customCards.find((card) => card.type === "evohome-zone-card").preview, true);
+  assert.equal(context.window.customCards.find((card) => card.type === "evohome-schedule-card").preview, false);
 });
 
 function editorClass() {
@@ -69,19 +71,17 @@ test("the mode editor hides preset fallback and preserves existing settings", ()
   assert.equal(editor.event.detail.config.title, "Heating");
 });
 
-test("mode and zone editors hide the icon field and preserve existing icons", () => {
+test("the mode editor hides the icon field and preserves existing icons", () => {
   const Editor = editorClass().get("evohome-plus-card-editor");
-  for (const cardType of ["mode", "zone"]) {
-    const editor = new Editor();
-    editor.cardType = cardType;
-    editor.setConfig({ entity: "climate.home", icon: "mdi:home" });
-    const labels = editor.shadowRoot.children.filter((child) => child.tag === "label");
-    assert.equal(labels.some((label) => label.children[0].textContent.startsWith("Icon")), false);
-    const displayName = labels.find((label) => label.children[0].textContent === "Display name").children[1];
-    displayName.value = "Heating";
-    displayName.listeners.change();
-    assert.equal(editor.event.detail.config.icon, "mdi:home");
-  }
+  const editor = new Editor();
+  editor.cardType = "mode";
+  editor.setConfig({ entity: "climate.home", icon: "mdi:home" });
+  const labels = editor.shadowRoot.children.filter((child) => child.tag === "label");
+  assert.equal(labels.some((label) => label.children[0].textContent.startsWith("Icon")), false);
+  const displayName = labels.find((label) => label.children[0].textContent === "Display name").children[1];
+  displayName.value = "Heating";
+  displayName.listeners.change();
+  assert.equal(editor.event.detail.config.icon, "mdi:home");
 });
 
 test("the mode editor only offers recognised controllers and hot water, retaining existing selections", () => {
@@ -177,7 +177,7 @@ test("zone editor selects only zones and preserves legacy settings when adding a
   const Editor = editorClass().get("evohome-plus-card-editor");
   const editor = new Editor();
   editor.cardType = "zone";
-  editor.setConfig({ entity: "climate.saved", name: "Saved", min: 8, demand_entity: "sensor.demand", step: 1, max: 30 });
+  editor.setConfig({ entity: "climate.saved", name: "Saved", icon: "mdi:home", min: 8, demand_entity: "sensor.demand", step: 1, max: 30 });
   editor.hass = { states: {
     "climate.house": { attributes: { status: { system_id: "1" } } },
     "climate.zone": { attributes: { status: { zone_id: "2" } } },
@@ -188,12 +188,14 @@ test("zone editor selects only zones and preserves legacy settings when adding a
   assert.equal(rows()[0].children[1].textContent, "climate.saved (not recognised)");
   assert.deepEqual(fieldset().children[2].children.map((option) => option.value), ["", "climate.zone"]);
   assert.deepEqual(editor.shadowRoot.children.filter((child) => child.tag === "label")
-    .map((label) => label.children[0].textContent), ["Display name"]);
+    .map((label) => label.children[0].textContent), []);
   fieldset().children[2].value = "climate.zone";
   fieldset().children[2].listeners.change();
   assert.deepEqual(Array.from(editor.event.detail.config.entities), ["climate.saved", "climate.zone"]);
   assert.equal(editor.event.detail.config.min, 8);
   assert.equal(editor.event.detail.config.demand_entity, "sensor.demand");
+  assert.equal(editor.event.detail.config.name, "Saved");
+  assert.equal(editor.event.detail.config.icon, "mdi:home");
   rows()[0].children[4].listeners.click();
   assert.deepEqual(Array.from(editor.event.detail.config.entities), ["climate.zone"]);
 });

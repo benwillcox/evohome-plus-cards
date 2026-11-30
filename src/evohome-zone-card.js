@@ -164,12 +164,10 @@ class EvohomeZoneCard extends HTMLElement {
     const demandState = this._config.demandEntity
       ? this._hass?.states?.[this._config.demandEntity]
       : null;
-    const hasDemand = demandState && !["unknown", "unavailable"].includes(demandState.state);
-    const estimatedHeat = !hasDemand && !hvacAction;
-    const isCallingHeat = hasDemand
+    const isCallingHeat = demandState
       ? ["on", "true", "heating"].includes(String(demandState.state).toLowerCase()) ||
         Number(demandState.state) > 0
-      : hvacAction ? hvacAction === "heating" :
+      : hvacAction === "heating" ||
         (hvacMode !== "off" &&
           currentTemp != null &&
           targetTemp != null &&
@@ -189,7 +187,6 @@ class EvohomeZoneCard extends HTMLElement {
       thisSpTemp,
       nextSpTemp,
       isCallingHeat,
-      estimatedHeat,
       name,
     };
   }
@@ -235,9 +232,8 @@ class EvohomeZoneCard extends HTMLElement {
         const st = String(s.s || s.state || "heat").toLowerCase();
         const act = String(attrs.hvac_action || "").toLowerCase();
         if (!Number.isNaN(ts) && (cur != null || tgt != null)) {
-          const calling = act
-            ? act === "heating"
-            :
+          const calling =
+            act === "heating" ||
             (st !== "off" && cur != null && tgt != null && cur < tgt);
           points.push({ ts, cur, tgt, calling });
         }
@@ -909,12 +905,11 @@ class EvohomeZoneCard extends HTMLElement {
                 <span class="title">${server.name}</span>
                 ${
                   server.isCallingHeat && !isZoneOff
-                    ? `<span class="heat-flame" title="${server.estimatedHeat ? "Estimated heat demand" : "Calling for heat"}"><ha-icon icon="mdi:fire" style="--mdc-icon-size: 14px;"></ha-icon></span>`
+                    ? `<span class="heat-flame" title="Calling for heat"><ha-icon icon="mdi:fire" style="--mdc-icon-size: 14px;"></ha-icon></span>`
                     : ""
                 }
               </div>
               <div class="temps">Now ${curText} · Target ${tgtText}</div>
-              ${server.isCallingHeat && server.estimatedHeat ? `<div class="temps">Heating demand estimated</div>` : ""}
             </div>
           </div>
           <div class="controls">
