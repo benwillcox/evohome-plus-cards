@@ -29,11 +29,17 @@ class EvohomeZoneCard extends HTMLElement {
     this._rangeHours = 24;
     this._historyCache = {};
     this._loadingHistory = false;
+    this._zoneChildren = new Map();
   }
 
   setConfig(config) {
-    if (!config.entity) {
+    if (!config.entity && !Array.isArray(config.entities)) {
       throw new Error("Please define an 'entity' for evohome-zone-card.");
+    }
+    if (Array.isArray(config.entities)) {
+      this._config = { ...config, entities: config.entities };
+      this._renderZones();
+      return;
     }
     this._config = {
       entity: config.entity,
@@ -48,6 +54,11 @@ class EvohomeZoneCard extends HTMLElement {
   }
 
   set hass(hass) {
+    if (this._config?.entities) {
+      this._hass = hass;
+      for (const card of this._zoneChildren.values()) card.hass = hass;
+      return;
+    }
     const oldState = this._hass?.states?.[this._config?.entity];
     const newState = hass?.states?.[this._config?.entity];
     const oldDemand = this._config?.demandEntity
@@ -56,11 +67,14 @@ class EvohomeZoneCard extends HTMLElement {
     const newDemand = this._config?.demandEntity
       ? hass?.states?.[this._config.demandEntity]
       : null;
+    const oldOffSetting = this._offSetting(this._hass);
+    const newOffSetting = this._offSetting(hass);
 
     const firstHass = !this._hass && Boolean(hass);
     this._hass = hass;
 
-    if (!firstHass && oldState === newState && oldDemand === newDemand && !this._optimistic) {
+    if (!firstHass && oldState === newState && oldDemand === newDemand &&
+        oldOffSetting === newOffSetting && !this._optimistic) {
       return;
     }
 
@@ -70,7 +84,48 @@ class EvohomeZoneCard extends HTMLElement {
   }
 
   getCardSize() {
+    if (this._config?.entities) {
+      return [...this._zoneChildren.values()].reduce((size, card) => size + card.getCardSize(), 0) || 1;
+    }
     return this._expanded ? 5 : 2;
+  }
+
+  _renderZones() {
+    const children = new Map();
+    const cards = [];
+    for (const [index, item] of this._config.entities.entries()) {
+      const id = typeof item === "string" ? item : item?.entity;
+      if (!id || children.has(id)) continue;
+      const card = this._zoneChildren.get(id) || document.createElement("evohome-zone-card");
+      const name = typeof item === "object" && item.name
+        ? item.name
+        : (id === this._config.entity || (!this._config.entity && index === 0)) ? this._config.name : null;
+      card.setConfig({ ...this._config, entities: undefined, entity: id, name });
+      if (this._hass) card.hass = this._hass;
+      children.set(id, card);
+      cards.push(card);
+    }
+    this._zoneChildren = children;
+    const style = document.createElement("style");
+    style.textContent = ":host { display: flex; flex-direction: column; gap: 8px; }";
+    if (!cards.length) {
+      const message = document.createElement("ha-card");
+      message.textContent = "Select at least one Evohome zone.";
+      message.style.padding = "16px";
+      cards.push(message);
+    }
+    this.shadowRoot.replaceChildren(style, ...cards);
+  }
+
+  _offSetting(hass) {
+    const setting = Object.values(hass?.states || {}).find(
+      (state) => state.attributes?.evohome_plus_setting === "off_temperature"
+    );
+    if (setting) return setting;
+    const registered = Object.entries(hass?.entities || {}).find(
+      ([id, entity]) => id.startsWith("sensor.") && entity.platform === "evohome_plus"
+    );
+    return registered ? hass.states?.[registered[0]] || { state: "unavailable" } : null;
   }
 
   _getServerValues() {
@@ -89,6 +144,14 @@ class EvohomeZoneCard extends HTMLElement {
         : st?.attributes?.max_temp != null
         ? Number(st.attributes.max_temp)
         : 35.0;
+    const offSetting = this._offSetting(this._hass);
+    const offTemp = this._config.min != null || !offSetting
+      ? minTemp
+      : Number(offSetting.attributes?.temperature_celsius ?? offSetting.state);
+    const validOffTemp = Number.isFinite(offTemp) && Number.isInteger(offTemp * 2) &&
+      offTemp >= minTemp && offTemp <= maxTemp &&
+      (this._config.min != null || !offSetting || (offTemp >= 5 && offTemp <= 10)) &&
+      (this._config.min != null || !["unknown", "unavailable"].includes(offSetting?.state));
     const hvacMode = String(st?.state || "heat").toLowerCase();
     const hvacAction = String(st?.attributes?.hvac_action || "").toLowerCase();
     const presetMode = String(st?.attributes?.preset_mode || "none").toLowerCase();
@@ -117,6 +180,8 @@ class EvohomeZoneCard extends HTMLElement {
       targetTemp,
       minTemp,
       maxTemp,
+      offTemp,
+      validOffTemp,
       hvacMode,
       hvacAction,
       presetMode,
@@ -471,6 +536,16 @@ class EvohomeZoneCard extends HTMLElement {
     );
   }
 
+  _setOff() {
+    const server = this._getServerValues();
+    if (!server.validOffTemp) {
+      this._toast = "Off temperature is unavailable or outside this zone's limits. Check Evohome Plus settings.";
+      this._render();
+      return;
+    }
+    this._setSetpoint(server.offTemp, "permanent");
+  }
+
   _setExpandedState(nextExpanded) {
     this._expanded = nextExpanded;
     if (this._expanded) {
@@ -500,7 +575,8 @@ class EvohomeZoneCard extends HTMLElement {
       server.hvacMode === "off" ||
       (presetMode === "permanent" &&
         targetTemp != null &&
-        Number(targetTemp) <= server.minTemp);
+        server.validOffTemp &&
+        Number(targetTemp) === server.offTemp);
 
     const curText =
       server.currentTemp != null ? `${Number(server.currentTemp).toFixed(1)}°C` : "--°C";
@@ -886,10 +962,10 @@ class EvohomeZoneCard extends HTMLElement {
       </ha-card>
     `;
 
-    this._attachListeners(targetTemp, server.minTemp);
+    this._attachListeners(targetTemp);
   }
 
-  _attachListeners(targetTemp, minTemp) {
+  _attachListeners(targetTemp) {
     const root = this.shadowRoot;
     const base = targetTemp != null ? Number(targetTemp) : 18.0;
 
@@ -925,7 +1001,7 @@ class EvohomeZoneCard extends HTMLElement {
       this._setSetpoint(base + this._config.step)
     );
     root.querySelector("#btn-off")?.addEventListener("click", () =>
-      this._setSetpoint(minTemp, "permanent")
+      this._setOff()
     );
     root.querySelector("#btn-clear")?.addEventListener("click", () =>
       this._setPreset("none")

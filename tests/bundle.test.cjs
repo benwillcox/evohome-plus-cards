@@ -166,3 +166,30 @@ test("schedule editor filters entities and permits removal of old unrecognised s
     "climate.other", "climate.zone", "water_heater.hot",
   ]);
 });
+
+test("zone editor selects only zones and preserves legacy settings when adding and removing", () => {
+  const Editor = editorClass().get("evohome-plus-card-editor");
+  const editor = new Editor();
+  editor.cardType = "zone";
+  editor.setConfig({ entity: "climate.saved", name: "Saved", min: 8, demand_entity: "sensor.demand", step: 1, max: 30 });
+  editor.hass = { states: {
+    "climate.house": { attributes: { status: { system_id: "1" } } },
+    "climate.zone": { attributes: { status: { zone_id: "2" } } },
+    "water_heater.hot": { attributes: { status: { dhw_id: "3" } } },
+  } };
+  const labels = () => editor.shadowRoot.children.find((child) => child.tag === "fieldset")
+    .children.filter((child) => child.tag === "label");
+  assert.deepEqual(labels().map((label) => label.children[1].textContent), [
+    "climate.saved (not recognised; uncheck to remove)", "climate.zone",
+  ]);
+  assert.deepEqual(editor.shadowRoot.children.filter((child) => child.tag === "label")
+    .map((label) => label.children[0].textContent), ["Display name"]);
+  labels()[1].children[0].checked = true;
+  labels()[1].children[0].listeners.change();
+  assert.deepEqual(Array.from(editor.event.detail.config.entities), ["climate.saved", "climate.zone"]);
+  assert.equal(editor.event.detail.config.min, 8);
+  assert.equal(editor.event.detail.config.demand_entity, "sensor.demand");
+  labels()[0].children[0].checked = false;
+  labels()[0].children[0].listeners.change();
+  assert.deepEqual(Array.from(editor.event.detail.config.entities), ["climate.zone"]);
+});

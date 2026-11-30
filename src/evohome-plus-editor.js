@@ -87,18 +87,21 @@ class EvohomePlusCardEditor extends HTMLElement {
     this._field(label, select);
   }
 
-  _scheduleEntities() {
-    const configured = Array.isArray(this._config.entities) ? this._config.entities : [];
+  _scheduleEntities(zone = false) {
+    const configured = Array.isArray(this._config.entities)
+      ? this._config.entities
+      : zone && this._config.entity ? [this._config.entity] : [];
     const selected = new Map(configured.map((item) => [
       typeof item === "string" ? item : item.entity, item,
     ]));
+    const recognised = (id) => this._isScheduleEntity(id) && (!zone || id.startsWith("climate."));
     const ids = new Set([
       ...selected.keys(),
-      ...Object.keys(this._hass?.states || {}).filter((id) => this._isScheduleEntity(id)),
+      ...Object.keys(this._hass?.states || {}).filter(recognised),
     ]);
     const fieldset = document.createElement("fieldset");
     const legend = document.createElement("legend");
-    legend.textContent = "Schedule entities";
+    legend.textContent = zone ? "Zones" : "Schedule entities";
     fieldset.append(legend);
     for (const id of [...ids].sort()) {
       if (!id) continue;
@@ -110,12 +113,14 @@ class EvohomePlusCardEditor extends HTMLElement {
       const text = document.createElement("span");
       const friendly = this._hass?.states?.[id]?.attributes?.friendly_name;
       text.textContent = friendly ? `${friendly} (${id})` : id;
-      if (!this._isScheduleEntity(id)) text.textContent += " (not recognised; uncheck to remove)";
+      if (!recognised(id)) text.textContent += " (not recognised; uncheck to remove)";
       input.addEventListener("change", () => {
-        const values = Array.isArray(this._config.entities) ? this._config.entities : [];
+        const values = Array.isArray(this._config.entities)
+          ? this._config.entities
+          : zone && this._config.entity ? [this._config.entity] : [];
         const remaining = values.filter((item) => (typeof item === "string" ? item : item.entity) !== id);
         this._change("entities", input.checked ? [...remaining, id] : remaining);
-        if (!input.checked && !this._isScheduleEntity(id)) this._render();
+        if (!input.checked && !recognised(id)) this._render();
       });
       label.append(input, text);
       fieldset.append(label);
@@ -140,19 +145,14 @@ class EvohomePlusCardEditor extends HTMLElement {
     if (this.cardType === "schedule") {
       this._textField("title", "Title");
       this._scheduleEntities();
+    } else if (this.cardType === "zone") {
+      this._scheduleEntities(true);
+      this._textField("name", "Display name");
     } else {
-      this._entitySelect("entity", this.cardType === "zone" ? "Zone entity" : "System or hot water entity",
-        this.cardType === "zone" ? ["climate"] : ["climate", "water_heater"],
-        this.cardType === "mode" ? (id) => this._isModeEntity(id) : null);
-      this._textField(this.cardType === "zone" ? "name" : "title", "Display name");
-      if (this.cardType === "zone") {
-        this._entitySelect("demand_entity", "Heat demand entity (optional)", null);
-        this._textField("step", "Temperature step", "number");
-        this._textField("min", "Minimum temperature (°C)", "number");
-        this._textField("max", "Maximum temperature (°C)", "number");
-      } else {
-        this._textField("system_service_domain", "Evohome service domain (optional)");
-      }
+      this._entitySelect("entity", "System or hot water entity",
+        ["climate", "water_heater"], (id) => this._isModeEntity(id));
+      this._textField("title", "Display name");
+      this._textField("system_service_domain", "Evohome service domain (optional)");
     }
   }
 }

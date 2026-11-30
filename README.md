@@ -75,13 +75,28 @@ schedule preview reads a schedule from Evohome Plus.
   recognised Evohome controllers and hot water; an existing selection remains
   available even if it is not recognised. It offers timer buttons as well as
   press-and-hold.
-- A zone card uses a climate zone. Heat demand may be estimated when no demand
-  entity or HVAC action is available; configure a demand entity if you have one.
+- A zone card can show one or more recognised climate zones, with independent
+  controls and history. Existing single-zone configurations still work. Heat
+  demand may be estimated when no demand entity or HVAC action is available.
 - A new schedule card selects all recognised Evohome zones and hot-water
   entities by default; you can change the selection. It needs the Evohome Plus
   integration to be set up.
 
 Mode and zone card icons can be customised using `icon` in the YAML editor.
+Existing zone-card `demand_entity`, `step`, `min`, and `max` YAML settings
+continue to work. A zone card's display name applies to its original entity,
+or the first zone if there is no original entity.
+
+### Zone Off button
+
+With the updated Evohome Plus integration set up through the UI, the Off button
+uses the shared temperature configured under **Settings > Devices & services >
+Evohome Plus > Configure** (default 5°C; adjustable to 10°C). It sets a permanent override and may
+still heat the zone to maintain that temperature. A legacy YAML `min` value
+takes precedence. Without the integration setting, the card uses the zone's
+minimum temperature, as before. If the setting is unavailable or outside a
+zone's limits, Off reports an error instead of sending a command. Update both
+the integration and cards to use the shared setting.
 
 For examples, see the
 [sample dashboard](https://github.com/benwillcox/evohome-plus/blob/master/examples/sample-evohome-views.yaml)
