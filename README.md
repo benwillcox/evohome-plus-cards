@@ -100,6 +100,10 @@ the card uses the zone's minimum temperature, as before. If the setting is
 unavailable or outside a zone's limits, Off reports an error instead of sending
 a command. Update both the integration and cards to use the shared setting.
 
+When clearing an override, the card keeps the Clear button visible until Home
+Assistant reports that the zone is following its schedule. A reported state may
+lag behind the controller; check the controller or Evohome app if in doubt.
+
 For examples, see the
 [sample dashboard](https://github.com/benwillcox/evohome-plus/blob/master/examples/sample-evohome-views.yaml)
 and replace the placeholder entity IDs with your own.

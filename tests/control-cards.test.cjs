@@ -77,6 +77,28 @@ test("an off zone shows its actual target while retaining the Off indicator", ()
   assert.match(card.shadowRoot.innerHTML, /target-pill is-off">OFF/);
 });
 
+test("clear remains available until Home Assistant reports the override is cleared", () => {
+  const Zone = cardClass("evohome-zone-card");
+  const card = new Zone();
+  card._config = { entity: "climate.living", min: null, demandEntity: null, icon: "mdi:radiator" };
+  const zone = { state: "heat", attributes: {
+    temperature: 10, current_temperature: 15, min_temp: 5, max_temp: 35, preset_mode: "permanent",
+  } };
+  card._hass = { states: { "climate.living": zone } };
+  card.shadowRoot = { querySelector: () => null, querySelectorAll: () => [] };
+  card._optimistic = { targetTemp: 10, presetMode: "none" };
+  for (const [mode, label] of [["permanent", "Permanent Hold"], ["temporary", "Temporary Override"]]) {
+    zone.attributes.preset_mode = mode;
+    card._render();
+    assert.match(card.shadowRoot.innerHTML, /id="btn-clear"/);
+    assert.match(card.shadowRoot.innerHTML, new RegExp(label));
+  }
+
+  zone.attributes.preset_mode = "none";
+  card._render();
+  assert.doesNotMatch(card.shadowRoot.innerHTML, /id="btn-clear"/);
+});
+
 test("zone Off uses the shared setting, retaining legacy min and rejecting invalid temperatures", () => {
   const Zone = cardClass("evohome-zone-card");
   const card = new Zone();

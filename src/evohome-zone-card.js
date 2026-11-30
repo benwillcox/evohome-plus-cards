@@ -563,7 +563,9 @@ class EvohomeZoneCard extends HTMLElement {
         ? this._optimistic.targetTemp
         : server.targetTemp;
     const presetMode =
-      this._optimistic?.presetMode !== undefined
+      this._optimistic?.presetMode === "none"
+        ? server.presetMode
+        : this._optimistic?.presetMode !== undefined
         ? String(this._optimistic.presetMode).toLowerCase()
         : server.presetMode;
 
