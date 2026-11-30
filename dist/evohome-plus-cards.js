@@ -16,7 +16,9 @@ class EvohomePlusCardEditor extends HTMLElement {
 
   set hass(hass) {
     this._hass = hass;
-    const ids = Object.keys(hass?.states || {}).sort().join(",");
+    const ids = Object.keys(hass?.states || {}).sort().map((id) =>
+      `${id}:${this._isModeEntity(id)}:${hass.states[id].attributes?.friendly_name || ""}`
+    ).join(",");
     if (ids !== this._entityIds) {
       this._entityIds = ids;
       this._render();
@@ -59,11 +61,19 @@ class EvohomePlusCardEditor extends HTMLElement {
     this._field(label, input);
   }
 
-  _entitySelect(name, label, domains) {
+  _isModeEntity(id) {
+    const status = this._hass?.states?.[id]?.attributes?.status;
+    if (!status || typeof status !== "object") return false;
+    return (id.startsWith("climate.") && Object.prototype.hasOwnProperty.call(status, "system_id")) ||
+      (id.startsWith("water_heater.") && Object.prototype.hasOwnProperty.call(status, "dhw_id"));
+  }
+
+  _entitySelect(name, label, domains, filter = null) {
     const select = document.createElement("select");
     const current = this._config[name] || "";
     const ids = Object.keys(this._hass?.states || {})
       .filter((id) => !domains || domains.some((domain) => id.startsWith(`${domain}.`)))
+      .filter((id) => !filter || filter(id))
       .sort();
     if (current && !ids.includes(current)) ids.unshift(current);
     for (const id of ["", ...ids]) {
@@ -132,7 +142,8 @@ class EvohomePlusCardEditor extends HTMLElement {
       this._scheduleEntities();
     } else {
       this._entitySelect("entity", this.cardType === "zone" ? "Zone entity" : "System or hot water entity",
-        this.cardType === "zone" ? ["climate"] : ["climate", "water_heater"]);
+        this.cardType === "zone" ? ["climate"] : ["climate", "water_heater"],
+        this.cardType === "mode" ? (id) => this._isModeEntity(id) : null);
       this._textField(this.cardType === "zone" ? "name" : "title", "Display name");
       this._textField("icon", "Icon (for example mdi:radiator)");
       if (this.cardType === "zone") {
@@ -142,11 +153,6 @@ class EvohomePlusCardEditor extends HTMLElement {
         this._textField("max", "Maximum temperature (°C)", "number");
       } else {
         this._textField("system_service_domain", "Evohome service domain (optional)");
-        const checkbox = document.createElement("input");
-        checkbox.type = "checkbox";
-        checkbox.checked = Boolean(this._config.use_preset_fallback);
-        checkbox.addEventListener("change", () => this._change("use_preset_fallback", checkbox.checked));
-        this._field("Use climate preset fallback", checkbox);
       }
     }
   }

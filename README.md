@@ -69,8 +69,10 @@ Home Assistant if you have just created the `www` directory.
 Edit a dashboard, choose **Add card**, and search for **Evohome**. Select the
 mode, zone or schedule card and use its visual editor to choose entities.
 
-- A mode card uses a controller or hot-water entity. It offers timer buttons
-  as well as press-and-hold.
+- A mode card uses a controller or hot-water entity. Its entity list shows
+  recognised Evohome controllers and hot water; an existing selection remains
+  available even if it is not recognised. It offers timer buttons as well as
+  press-and-hold.
 - A zone card uses a climate zone. Heat demand may be estimated when no demand
   entity or HVAC action is available; configure a demand entity if you have one.
 - A schedule card can include multiple zones and hot-water entities and needs
