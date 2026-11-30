@@ -1,0 +1,2686 @@
+// evohome-plus-editor.js
+{
+class EvohomePlusCardEditor extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({ mode: "open" });
+    this._config = {};
+    this._hass = null;
+    this._entityIds = "";
+  }
+
+  setConfig(config) {
+    this._config = { ...config };
+    this._render();
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    const ids = Object.keys(hass?.states || {}).sort().join(",");
+    if (ids !== this._entityIds) {
+      this._entityIds = ids;
+      this._render();
+    }
+  }
+
+  _change(name, value) {
+    const config = { ...this._config };
+    if (value === "" || value == null) delete config[name];
+    else config[name] = value;
+    this._config = config;
+    this.dispatchEvent(new CustomEvent("config-changed", {
+      detail: { config },
+      bubbles: true,
+      composed: true,
+    }));
+  }
+
+  _field(label, input) {
+    const wrapper = document.createElement("label");
+    const text = document.createElement("span");
+    text.textContent = label;
+    wrapper.append(text, input);
+    this.shadowRoot.append(wrapper);
+  }
+
+  _textField(name, label, type = "text") {
+    const input = document.createElement("input");
+    input.type = type;
+    if (type === "number") {
+      input.step = "0.5";
+      input.min = name === "step" ? "0.5" : "5";
+      if (name !== "step") input.max = "35";
+    }
+    input.value = this._config[name] ?? "";
+    input.addEventListener("change", () => {
+      if (type === "number" && input.value !== "" && !input.reportValidity()) return;
+      this._change(name, type === "number" && input.value !== "" ? input.valueAsNumber : input.value);
+    });
+    this._field(label, input);
+  }
+
+  _entitySelect(name, label, domains) {
+    const select = document.createElement("select");
+    const current = this._config[name] || "";
+    const ids = Object.keys(this._hass?.states || {})
+      .filter((id) => !domains || domains.some((domain) => id.startsWith(`${domain}.`)))
+      .sort();
+    if (current && !ids.includes(current)) ids.unshift(current);
+    for (const id of ["", ...ids]) {
+      const option = document.createElement("option");
+      option.value = id;
+      const friendly = this._hass?.states?.[id]?.attributes?.friendly_name;
+      option.textContent = id ? (friendly ? `${friendly} (${id})` : id) : "Select an entity";
+      select.append(option);
+    }
+    select.value = current;
+    select.addEventListener("change", () => this._change(name, select.value));
+    this._field(label, select);
+  }
+
+  _scheduleEntities() {
+    const configured = Array.isArray(this._config.entities) ? this._config.entities : [];
+    const selected = new Map(configured.map((item) => [
+      typeof item === "string" ? item : item.entity, item,
+    ]));
+    const ids = new Set([
+      ...selected.keys(),
+      ...Object.keys(this._hass?.states || {}).filter((id) =>
+        id.startsWith("climate.") || id.startsWith("water_heater.")),
+    ]);
+    const fieldset = document.createElement("fieldset");
+    const legend = document.createElement("legend");
+    legend.textContent = "Schedule entities";
+    fieldset.append(legend);
+    for (const id of [...ids].sort()) {
+      if (!id) continue;
+      const label = document.createElement("label");
+      label.className = "checkbox";
+      const input = document.createElement("input");
+      input.type = "checkbox";
+      input.checked = selected.has(id);
+      const text = document.createElement("span");
+      const friendly = this._hass?.states?.[id]?.attributes?.friendly_name;
+      text.textContent = friendly ? `${friendly} (${id})` : id;
+      input.addEventListener("change", () => {
+        const values = Array.isArray(this._config.entities) ? this._config.entities : [];
+        const remaining = values.filter((item) => (typeof item === "string" ? item : item.entity) !== id);
+        this._change("entities", input.checked ? [...remaining, id] : remaining);
+      });
+      label.append(input, text);
+      fieldset.append(label);
+    }
+    this.shadowRoot.append(fieldset);
+  }
+
+  _render() {
+    if (!this.shadowRoot || !this.cardType) return;
+    this.shadowRoot.replaceChildren();
+    const style = document.createElement("style");
+    style.textContent = `
+      :host { display: block; color: var(--primary-text-color); }
+      label { display: flex; flex-direction: column; gap: 4px; margin: 12px 0; }
+      input, select { box-sizing: border-box; padding: 8px; width: 100%; color: var(--primary-text-color); background: var(--secondary-background-color); border: 1px solid var(--divider-color); border-radius: 4px; }
+      fieldset { border: 1px solid var(--divider-color); }
+      .checkbox { flex-direction: row; align-items: center; }
+      .checkbox input { width: auto; }
+    `;
+    this.shadowRoot.append(style);
+
+    if (this.cardType === "schedule") {
+      this._textField("title", "Title");
+      this._scheduleEntities();
+    } else {
+      this._entitySelect("entity", this.cardType === "zone" ? "Zone entity" : "System or hot water entity",
+        this.cardType === "zone" ? ["climate"] : ["climate", "water_heater"]);
+      this._textField(this.cardType === "zone" ? "name" : "title", "Display name");
+      this._textField("icon", "Icon (for example mdi:radiator)");
+      if (this.cardType === "zone") {
+        this._entitySelect("demand_entity", "Heat demand entity (optional)", null);
+        this._textField("step", "Temperature step", "number");
+        this._textField("min", "Minimum temperature (°C)", "number");
+        this._textField("max", "Maximum temperature (°C)", "number");
+      } else {
+        this._textField("system_service_domain", "Evohome service domain (optional)");
+        const checkbox = document.createElement("input");
+        checkbox.type = "checkbox";
+        checkbox.checked = Boolean(this._config.use_preset_fallback);
+        checkbox.addEventListener("change", () => this._change("use_preset_fallback", checkbox.checked));
+        this._field("Use climate preset fallback", checkbox);
+      }
+    }
+  }
+}
+
+customElements.define("evohome-plus-card-editor", EvohomePlusCardEditor);
+}
+
+// evohome-mode-card.js
+{
+function formatTimeHHMM(date) {
+  return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+}
+
+function formatDayDate(date) {
+  return date.toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" });
+}
+
+function describeDuration(type, count) {
+  const now = new Date();
+  if (type === "hours") {
+    const end = new Date(now.getTime() + count * 3600 * 1000);
+    const isTomorrow = end.getDate() !== now.getDate();
+    const when = `${isTomorrow ? `${formatDayDate(end)} ` : ""}${formatTimeHHMM(end)}`;
+    return {
+      headline: `Until ${when}`,
+      shortUntil: `until ${when}`,
+    };
+  }
+  const lastActiveDay = new Date(now.getFullYear(), now.getMonth(), now.getDate() + count - 1);
+  const dateStr = formatDayDate(lastActiveDay);
+  return {
+    headline: count === 1 ? `Until midnight tonight (${dateStr})` : `Until midnight ${dateStr}`,
+    shortUntil: count === 1 ? "until midnight" : `until ${dateStr} 24:00`,
+  };
+}
+
+class EvohomeModeCard extends HTMLElement {
+  static getConfigElement() {
+    const editor = document.createElement("evohome-plus-card-editor");
+    editor.cardType = "mode";
+    return editor;
+  }
+
+  static getStubConfig() {
+    return { entity: "" };
+  }
+
+  constructor() {
+    super();
+    this.attachShadow({ mode: "open" });
+    this._hass = null;
+    this._config = null;
+    this._optimistic = null;
+    this._rollbackTimer = null;
+    this._toast = "";
+    this._pickerBtn = null;
+    this._pickerCount = 1;
+    this._holdTimer = null;
+    this._holdTriggered = false;
+  }
+
+  setConfig(config) {
+    if (!config.entity) {
+      throw new Error("Please define an 'entity' for evohome-mode-card.");
+    }
+    const isDhw = config.entity.startsWith("water_heater.") || config.kind === "dhw";
+    this._config = {
+      entity: config.entity,
+      title: config.title || (isDhw ? "Hot Water" : "System Mode"),
+      icon: config.icon || (isDhw ? "mdi:water-boiler" : "mdi:thermostat-box"),
+      kind: isDhw ? "dhw" : "system",
+      systemServiceDomain: config.system_service_domain || "evohome",
+      usePresetFallback: Boolean(config.use_preset_fallback),
+    };
+    this._render();
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    this._syncOptimisticWithState();
+    this._render();
+  }
+
+  getCardSize() {
+    return 3;
+  }
+
+  _getServerState() {
+    const st = this._hass?.states?.[this._config.entity];
+    if (this._config.kind === "dhw") {
+      const mode = String(st?.state || "auto").toLowerCase();
+      const curTemp = st?.attributes?.current_temperature;
+      const until = st?.attributes?.status?.dhw_state_status?.until || null;
+      return { mode, curTemp, until };
+    }
+    if (!st) return { mode: "auto", curTemp: null, until: null };
+    const until = st?.attributes?.status?.system_mode_status?.time_until || null;
+    if (st.state === "off") return { mode: "heatingoff", curTemp: null, until };
+    const pm = String(st.attributes?.preset_mode || "none").toLowerCase();
+    if (pm === "eco") return { mode: "autowitheco", curTemp: null, until };
+    if (pm === "away") return { mode: "away", curTemp: null, until };
+    if (pm === "home") return { mode: "dayoff", curTemp: null, until };
+    if (pm === "custom") return { mode: "custom", curTemp: null, until };
+    return { mode: "auto", curTemp: null, until: null };
+  }
+
+  _formatServerUntil(rawUntil) {
+    if (!rawUntil) return "";
+    const parsed = new Date(rawUntil);
+    if (Number.isNaN(parsed.getTime())) return "";
+    const now = new Date();
+    const sameDay =
+      parsed.getFullYear() === now.getFullYear() &&
+      parsed.getMonth() === now.getMonth() &&
+      parsed.getDate() === now.getDate();
+    return sameDay
+      ? ` · until ${formatTimeHHMM(parsed)}`
+      : ` · until ${formatDayDate(parsed)} ${formatTimeHHMM(parsed)}`;
+  }
+
+  _syncOptimisticWithState() {
+    if (!this._optimistic) return;
+    const server = this._getServerState();
+    if (server.mode === this._optimistic.mode) {
+      clearTimeout(this._rollbackTimer);
+      this._optimistic = null;
+      this._toast = "";
+    }
+  }
+
+  _applyOptimisticMode(nextMode, labelSuffix, actionFn) {
+    const previous = this._optimistic
+      ? { ...this._optimistic }
+      : { mode: this._getServerState().mode, suffix: "" };
+
+    this._optimistic = { mode: nextMode, suffix: labelSuffix, _snapshot: previous };
+    this._toast = "";
+    this._pickerBtn = null;
+    this._render();
+
+    clearTimeout(this._rollbackTimer);
+    this._rollbackTimer = setTimeout(() => {
+      if (this._optimistic) {
+        this._optimistic = this._optimistic._snapshot;
+        this._toast = "Honeywell delayed — restored";
+        this._render();
+      }
+    }, 20000);
+
+    Promise.resolve()
+      .then(actionFn)
+      .catch(() => {
+        clearTimeout(this._rollbackTimer);
+        this._optimistic = previous;
+        this._toast = "Honeywell failed — restored";
+        this._render();
+        setTimeout(() => {
+          this._toast = "";
+          this._render();
+        }, 4000);
+      });
+  }
+
+  _triggerSystemMode(evoMode, optKey, count = null) {
+    const isHours = evoMode === "AutoWithEco";
+    let suffix = "";
+    if (count && evoMode !== "Auto" && evoMode !== "HeatingOff") {
+      const info = describeDuration(isHours ? "hours" : "days", count);
+      suffix = ` · ${count}${isHours ? "h" : "d"} (${info.shortUntil})`;
+    }
+
+    this._applyOptimisticMode(optKey, suffix, async () => {
+      if (this._config.usePresetFallback) {
+        if (evoMode === "HeatingOff") {
+          await this._hass.callService("climate", "set_hvac_mode", {
+            entity_id: this._config.entity,
+            hvac_mode: "off",
+          });
+          return;
+        }
+        await this._hass.callService("climate", "set_hvac_mode", {
+          entity_id: this._config.entity,
+          hvac_mode: "heat",
+        });
+        if (evoMode === "Auto") {
+          return;
+        }
+        const presetMap = {
+          AutoWithEco: "eco",
+          DayOff: "home",
+          Away: "away",
+          Custom: "Custom",
+        };
+        await this._hass.callService("climate", "set_preset_mode", {
+          entity_id: this._config.entity,
+          preset_mode: presetMap[evoMode],
+        });
+        return;
+      }
+
+      const data = { mode: evoMode };
+      if (count) {
+        if (evoMode === "AutoWithEco") {
+          data.duration = { hours: count };
+        } else if (evoMode === "Away" || evoMode === "DayOff" || evoMode === "Custom") {
+          data.period = { days: count };
+        }
+      }
+
+      await this._hass.callService(
+        this._config.systemServiceDomain,
+        "set_system_mode",
+        data,
+        { entity_id: this._config.entity }
+      );
+    });
+  }
+
+  _triggerDhwMode(opMode, hours = null) {
+    let suffix = "";
+    if (hours && opMode === "on") {
+      const info = describeDuration("hours", hours);
+      suffix = ` · ${hours}h (${info.shortUntil})`;
+    }
+
+    this._applyOptimisticMode(opMode, suffix, async () => {
+      if (hours && opMode === "on" && !this._config.usePresetFallback) {
+        await this._hass.callService(
+          this._config.systemServiceDomain,
+          "set_dhw_override",
+          { state: "on", duration: { hours } },
+          { entity_id: this._config.entity }
+        );
+        return;
+      }
+      await this._hass.callService("water_heater", "set_operation_mode", {
+        entity_id: this._config.entity,
+        operation_mode: opMode,
+      });
+    });
+  }
+
+  _getSystemStatusLabel(mode, suffix) {
+    switch (mode) {
+      case "autowitheco":
+        return `Eco Mode (-3°C)${suffix}`;
+      case "away":
+        return `Away Setback${suffix}`;
+      case "dayoff":
+        return `Day Off (Home Schedule)${suffix}`;
+      case "custom":
+        return `Custom Schedule${suffix}`;
+      case "heatingoff":
+        return "Heating Off (Frost Only)";
+      default:
+        return "Auto (Following Schedule)";
+    }
+  }
+
+  _getDhwStatusLabel(mode, curTemp, suffix) {
+    const tempPart = curTemp != null ? ` · ${Number(curTemp).toFixed(1)}°C` : "";
+    if (mode === "on") return `Boost / On${suffix}${tempPart}`;
+    if (mode === "off") return `Off${tempPart}`;
+    return `Auto (Following Schedule)${tempPart}`;
+  }
+
+  _getButtons() {
+    if (this._config.kind === "dhw") {
+      return [
+        {
+          id: "auto",
+          label: "Auto",
+          icon: "mdi:calendar-sync",
+          color: "#fb8c00",
+          durationType: null,
+          run: () => this._triggerDhwMode("auto", null),
+        },
+        {
+          id: "on",
+          label: "Boost",
+          icon: "mdi:fire",
+          color: "#e53935",
+          durationType: this._config.usePresetFallback ? null : "hours",
+          defaultCount: 1,
+          maxCount: 24,
+          run: (count) => this._triggerDhwMode("on", count),
+        },
+        {
+          id: "off",
+          label: "Off",
+          icon: "mdi:power",
+          color: "#1e88e5",
+          durationType: null,
+          run: () => this._triggerDhwMode("off", null),
+        },
+      ];
+    }
+
+    const allowTimed = !this._config.usePresetFallback;
+    return [
+      {
+        id: "auto",
+        label: "Auto",
+        icon: "mdi:calendar-sync",
+        color: "#43a047",
+        durationType: null,
+        run: () => this._triggerSystemMode("Auto", "auto", null),
+      },
+      {
+        id: "autowitheco",
+        label: "Eco",
+        icon: "mdi:leaf",
+        color: "#7cb342",
+        durationType: allowTimed ? "hours" : null,
+        defaultCount: 3,
+        maxCount: 24,
+        run: (count) => this._triggerSystemMode("AutoWithEco", "autowitheco", count),
+      },
+      {
+        id: "dayoff",
+        label: "Day Off",
+        icon: "mdi:home-account",
+        color: "#1e88e5",
+        durationType: allowTimed ? "days" : null,
+        defaultCount: 1,
+        maxCount: 99,
+        run: (count) => this._triggerSystemMode("DayOff", "dayoff", count),
+      },
+      {
+        id: "away",
+        label: "Away",
+        icon: "mdi:bag-suitcase",
+        color: "#ffb300",
+        durationType: allowTimed ? "days" : null,
+        defaultCount: 2,
+        maxCount: 99,
+        run: (count) => this._triggerSystemMode("Away", "away", count),
+      },
+      {
+        id: "custom",
+        label: "Custom",
+        icon: "mdi:tune",
+        color: "#8e24aa",
+        durationType: allowTimed ? "days" : null,
+        defaultCount: 1,
+        maxCount: 99,
+        run: (count) => this._triggerSystemMode("Custom", "custom", count),
+      },
+      {
+        id: "heatingoff",
+        label: "Off",
+        icon: "mdi:radiator-off",
+        color: "#e53935",
+        durationType: null,
+        run: () => this._triggerSystemMode("HeatingOff", "heatingoff", null),
+      },
+    ];
+  }
+
+  _render() {
+    if (!this.shadowRoot || !this._config) return;
+    const state = this._hass?.states?.[this._config.entity];
+    if (!state || ["unavailable", "unknown"].includes(state.state)) {
+      this.shadowRoot.innerHTML = `<ha-card style="padding: 16px; color: var(--primary-text-color);">Evohome entity unavailable: ${this._config.entity}</ha-card>`;
+      return;
+    }
+    const server = this._getServerState();
+    const activeMode = this._optimistic?.mode ?? server.mode;
+    const suffix = this._optimistic
+      ? this._optimistic.suffix || ""
+      : this._formatServerUntil(server.until);
+    const isPending = Boolean(this._optimistic);
+    const isDhw = this._config.kind === "dhw";
+
+    const statusText = isDhw
+      ? this._getDhwStatusLabel(activeMode, server.curTemp, suffix)
+      : this._getSystemStatusLabel(activeMode, suffix);
+
+    const buttons = this._getButtons();
+    const pickerInfo = this._pickerBtn
+      ? describeDuration(this._pickerBtn.durationType, this._pickerCount)
+      : null;
+    const unitLabel =
+      this._pickerBtn?.durationType === "hours"
+        ? this._pickerCount === 1
+          ? "hour"
+          : "hours"
+        : this._pickerCount === 1
+        ? "day"
+        : "days";
+
+    this.shadowRoot.innerHTML = `
+      <style>
+        ha-card {
+          position: relative;
+          padding: 12px;
+          display: flex;
+          flex-direction: column;
+          gap: 10px;
+          color: var(--primary-text-color);
+          user-select: none;
+          -webkit-user-select: none;
+        }
+        .section-header {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 8px;
+          padding-bottom: 8px;
+          border-bottom: 1px solid var(--divider-color, rgba(255,255,255,0.12));
+        }
+        .header-left {
+          display: flex;
+          align-items: center;
+          gap: 9px;
+          min-width: 0;
+        }
+        .header-icon {
+          width: 32px;
+          height: 32px;
+          border-radius: 8px;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          background: rgba(255, 111, 0, 0.14);
+          color: #ff6f00;
+          flex-shrink: 0;
+        }
+        .section-title {
+          font-size: 0.98rem;
+          font-weight: 700;
+          line-height: 1.2;
+        }
+        .section-subtitle {
+          font-size: 0.78rem;
+          opacity: 0.78;
+          margin-top: 2px;
+          display: flex;
+          align-items: center;
+          gap: 5px;
+        }
+        .hold-hint {
+          font-size: 0.68rem;
+          opacity: 0.55;
+          white-space: nowrap;
+        }
+        .pending-dot {
+          width: 6px;
+          height: 6px;
+          border-radius: 50%;
+          background: #ffa726;
+          display: inline-block;
+        }
+        .btn-grid {
+          display: grid;
+          grid-template-columns: repeat(3, 1fr);
+          gap: 6px;
+        }
+        .mode-btn {
+          position: relative;
+          display: flex;
+          flex-direction: column;
+          align-items: center;
+          justify-content: center;
+          gap: 4px;
+          padding: 8px 6px;
+          border-radius: 9px;
+          border: 1px solid var(--divider-color, rgba(255,255,255,0.14));
+          background: var(--secondary-background-color);
+          color: var(--primary-text-color);
+          cursor: pointer;
+          font-size: 0.78rem;
+          font-weight: 600;
+          touch-action: manipulation;
+          transition: border-color 0.15s ease, background 0.15s ease, transform 0.1s ease;
+          width: 100%;
+        }
+        .mode-btn:active {
+          transform: scale(0.96);
+        }
+        .mode-btn.active {
+          background: rgba(255, 255, 255, 0.08);
+          border-width: 1.5px;
+        }
+        .mode-btn:not(.active) {
+          opacity: 0.68;
+        }
+        .timer-dot {
+          position: absolute;
+          top: 5px;
+          right: 6px;
+          font-size: 0.65rem;
+          opacity: 0.55;
+        }
+        .popover-backdrop {
+          position: fixed;
+          inset: 0;
+          background: rgba(0, 0, 0, 0.48);
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          z-index: 999;
+          padding: 16px;
+        }
+        .popover-box {
+          width: 100%;
+          max-width: 290px;
+          background: var(--card-background-color, #1e1e1e);
+          border: 1px solid var(--divider-color, rgba(255,255,255,0.18));
+          border-radius: 14px;
+          padding: 16px;
+          box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+          display: flex;
+          flex-direction: column;
+          gap: 12px;
+        }
+        .popover-title {
+          font-size: 0.96rem;
+          font-weight: 700;
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+        }
+        .stepper-row {
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          gap: 10px;
+        }
+        .step-btn {
+          width: 38px;
+          height: 38px;
+          border-radius: 10px;
+          border: 1px solid var(--divider-color, rgba(255,255,255,0.18));
+          background: var(--secondary-background-color);
+          color: var(--primary-text-color);
+          font-size: 1.25rem;
+          font-weight: 700;
+          cursor: pointer;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+        }
+        .count-input {
+          width: 68px;
+          height: 38px;
+          text-align: center;
+          border-radius: 10px;
+          border: 1px solid var(--divider-color, rgba(255,255,255,0.22));
+          background: var(--secondary-background-color);
+          color: var(--primary-text-color);
+          font-size: 1.1rem;
+          font-weight: 700;
+        }
+        .unit-text {
+          font-size: 0.9rem;
+          font-weight: 600;
+          min-width: 44px;
+        }
+        .until-banner {
+          text-align: center;
+          padding: 8px 10px;
+          border-radius: 9px;
+          background: var(--secondary-background-color);
+          font-size: 0.84rem;
+          font-weight: 600;
+        }
+        .action-row {
+          display: grid;
+          grid-template-columns: 1fr 1fr;
+          gap: 8px;
+        }
+        .btn-apply {
+          padding: 9px 12px;
+          border-radius: 9px;
+          border: none;
+          background: var(--primary-color, #03a9f4);
+          color: #ffffff;
+          font-size: 0.85rem;
+          font-weight: 700;
+          cursor: pointer;
+        }
+        .btn-perm {
+          padding: 9px 12px;
+          border-radius: 9px;
+          border: 1px solid var(--divider-color, rgba(255,255,255,0.18));
+          background: var(--secondary-background-color);
+          color: var(--primary-text-color);
+          font-size: 0.85rem;
+          font-weight: 600;
+          cursor: pointer;
+        }
+        .dur-cancel {
+          padding: 6px;
+          border: none;
+          background: transparent;
+          color: var(--secondary-text-color);
+          font-size: 0.8rem;
+          font-weight: 600;
+          cursor: pointer;
+        }
+        .toast {
+          font-size: 0.74rem;
+          color: #ef5350;
+          font-weight: 600;
+        }
+      </style>
+      <ha-card>
+        <div class="section-header">
+          <div class="header-left">
+            <div class="header-icon">
+              <ha-icon icon="${this._config.icon}" style="--mdc-icon-size: 18px;"></ha-icon>
+            </div>
+            <div>
+              <div class="section-title">${this._config.title}</div>
+              <div class="section-subtitle">
+                ${isPending ? '<span class="pending-dot"></span>' : ""}
+                <span>${statusText}</span>
+              </div>
+            </div>
+          </div>
+          ${!this._config.usePresetFallback ? `<span class="hold-hint">Hold or select timer</span>` : ""}
+        </div>
+        <div class="btn-grid">
+          ${buttons
+            .map((b, idx) => {
+              const active = activeMode === b.id;
+              return `
+                <div>
+                <button
+                  class="mode-btn ${active ? "active" : ""}"
+                  data-idx="${idx}"
+                  style="${active ? `border-color: ${b.color};` : ""}"
+                  aria-pressed="${active}"
+                >
+                  ${b.durationType ? `<span class="timer-dot">◷</span>` : ""}
+                  <ha-icon icon="${b.icon}" style="color: ${active ? b.color : "var(--secondary-text-color)"};"></ha-icon>
+                  <span>${b.label}</span>
+                </button>
+                ${b.durationType ? `<button class="dur-cancel timer-open" data-idx="${idx}" aria-label="Set timer for ${b.label}">Set timer</button>` : ""}
+                </div>`;
+            })
+            .join("")}
+        </div>
+        ${this._toast ? `<div class="toast">${this._toast}</div>` : ""}
+
+        ${
+          this._pickerBtn
+            ? `
+          <div class="popover-backdrop" id="dur-backdrop">
+            <div class="popover-box" role="dialog" aria-modal="true" aria-label="Set ${this._pickerBtn.label} duration">
+              <div class="popover-title">
+                <span>Set ${this._pickerBtn.label}</span>
+                <ha-icon icon="${this._pickerBtn.icon}" style="color: ${this._pickerBtn.color}; --mdc-icon-size: 18px;"></ha-icon>
+              </div>
+              <div class="stepper-row">
+                <button class="step-btn" id="dur-minus" aria-label="Decrease duration">−</button>
+                <input
+                  class="count-input"
+                  id="dur-input"
+                  aria-label="Duration"
+                  type="number"
+                  min="1"
+                  max="${this._pickerBtn.maxCount}"
+                  step="1"
+                  value="${this._pickerCount}"
+                />
+                <span class="unit-text">${unitLabel}</span>
+                <button class="step-btn" id="dur-plus" aria-label="Increase duration">+</button>
+              </div>
+              <div class="until-banner">${pickerInfo.headline}</div>
+              <div class="action-row">
+                <button class="btn-perm" id="dur-perm">Permanent</button>
+                <button class="btn-apply" id="dur-apply">Apply</button>
+              </div>
+              <button class="dur-cancel" id="dur-cancel">Cancel</button>
+            </div>
+          </div>
+        `
+            : ""
+        }
+      </ha-card>
+    `;
+
+    this._attachListeners(buttons);
+  }
+
+  _attachListeners(buttons) {
+    this.shadowRoot.querySelectorAll(".mode-btn").forEach((el) => {
+      const idx = Number(el.dataset.idx);
+      const btnCfg = buttons[idx];
+      if (!btnCfg) return;
+
+      const openPicker = () => {
+        this._holdTriggered = true;
+        this._pickerBtn = btnCfg;
+        this._pickerCount = btnCfg.defaultCount || 1;
+        this._render();
+      };
+
+      const startHold = () => {
+        this._holdTriggered = false;
+        clearTimeout(this._holdTimer);
+        if (!btnCfg.durationType) return;
+        this._holdTimer = setTimeout(openPicker, 450);
+      };
+
+      const cancelHold = () => {
+        clearTimeout(this._holdTimer);
+      };
+
+      el.addEventListener("pointerdown", (e) => {
+        if (e.button !== undefined && e.button !== 0) return;
+        startHold();
+      });
+      el.addEventListener("pointerup", () => {
+        cancelHold();
+        if (!this._holdTriggered) {
+          btnCfg.run(null);
+        }
+      });
+      el.addEventListener("pointerleave", cancelHold);
+      el.addEventListener("pointercancel", cancelHold);
+      el.addEventListener("click", (e) => {
+        if (e.detail === 0) btnCfg.run(null);
+      });
+      el.addEventListener("contextmenu", (e) => {
+        if (btnCfg.durationType) {
+          e.preventDefault();
+          cancelHold();
+          openPicker();
+        }
+      });
+    });
+
+    this.shadowRoot.querySelectorAll(".timer-open").forEach((el) => {
+      el.addEventListener("click", () => {
+        const btn = buttons[Number(el.dataset.idx)];
+        this._pickerBtn = btn;
+        this._pickerCount = btn.defaultCount || 1;
+        this._render();
+      });
+    });
+
+    if (this._pickerBtn) {
+      const max = this._pickerBtn.maxCount || 99;
+      const clampCount = (val) => Math.max(1, Math.min(max, Math.round(Number(val) || 1)));
+
+      this.shadowRoot.querySelector("#dur-minus")?.addEventListener("click", () => {
+        this._pickerCount = clampCount(this._pickerCount - 1);
+        this._render();
+      });
+      this.shadowRoot.querySelector("#dur-plus")?.addEventListener("click", () => {
+        this._pickerCount = clampCount(this._pickerCount + 1);
+        this._render();
+      });
+      this.shadowRoot.querySelector("#dur-input")?.addEventListener("change", (e) => {
+        this._pickerCount = clampCount(e.target.value);
+        this._render();
+      });
+      this.shadowRoot.querySelector("#dur-apply")?.addEventListener("click", () => {
+        const btnCfg = this._pickerBtn;
+        const count = this._pickerCount;
+        this._pickerBtn = null;
+        btnCfg.run(count);
+      });
+      this.shadowRoot.querySelector("#dur-perm")?.addEventListener("click", () => {
+        const btnCfg = this._pickerBtn;
+        this._pickerBtn = null;
+        btnCfg.run(null);
+      });
+      this.shadowRoot.querySelector("#dur-cancel")?.addEventListener("click", () => {
+        this._pickerBtn = null;
+        this._render();
+      });
+      this.shadowRoot.querySelector("#dur-backdrop")?.addEventListener("click", (e) => {
+        if (e.target.id === "dur-backdrop") {
+          this._pickerBtn = null;
+          this._render();
+        }
+      });
+      this.shadowRoot.querySelector("#dur-backdrop")?.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") {
+          this._pickerBtn = null;
+          this._render();
+        }
+      });
+    }
+  }
+}
+
+customElements.define("evohome-mode-card", EvohomeModeCard);
+
+window.customCards = window.customCards || [];
+window.customCards.push({
+  type: "evohome-mode-card",
+  name: "Evohome Mode Card",
+  description: "Header-styled Evohome system mode and hot water control card with press-and-hold numeric duration popup and optimistic updates",
+});
+}
+
+// evohome-zone-card.js
+{
+class EvohomeZoneCard extends HTMLElement {
+  static getConfigElement() {
+    const editor = document.createElement("evohome-plus-card-editor");
+    editor.cardType = "zone";
+    return editor;
+  }
+
+  static getStubConfig() {
+    return { entity: "" };
+  }
+
+  constructor() {
+    super();
+    this.attachShadow({ mode: "open" });
+    this._hass = null;
+    this._config = null;
+    this._optimistic = null;
+    this._optimisticAt = 0;
+    this._lastEntityUpdated = null;
+    this._rollbackTimer = null;
+    this._toast = "";
+    this._expanded = false;
+    this._rangeHours = 24;
+    this._historyCache = {};
+    this._loadingHistory = false;
+  }
+
+  setConfig(config) {
+    if (!config.entity) {
+      throw new Error("Please define an 'entity' for evohome-zone-card.");
+    }
+    this._config = {
+      entity: config.entity,
+      demandEntity: config.demand_entity || null,
+      name: config.name || null,
+      icon: config.icon || "mdi:radiator",
+      step: config.step || 0.5,
+      min: config.min ?? null,
+      max: config.max ?? null,
+    };
+    this._render();
+  }
+
+  set hass(hass) {
+    const oldState = this._hass?.states?.[this._config?.entity];
+    const newState = hass?.states?.[this._config?.entity];
+    const oldDemand = this._config?.demandEntity
+      ? this._hass?.states?.[this._config.demandEntity]
+      : null;
+    const newDemand = this._config?.demandEntity
+      ? hass?.states?.[this._config.demandEntity]
+      : null;
+
+    const firstHass = !this._hass && Boolean(hass);
+    this._hass = hass;
+
+    if (!firstHass && oldState === newState && oldDemand === newDemand && !this._optimistic) {
+      return;
+    }
+
+    this._syncOptimisticWithState();
+    this._lastEntityUpdated = newState?.last_updated || null;
+    this._render();
+  }
+
+  getCardSize() {
+    return this._expanded ? 5 : 2;
+  }
+
+  _getServerValues() {
+    const st = this._hass?.states?.[this._config.entity];
+    const currentTemp = st?.attributes?.current_temperature;
+    const targetTemp = st?.attributes?.temperature;
+    const minTemp =
+      this._config.min != null
+        ? Number(this._config.min)
+        : st?.attributes?.min_temp != null
+        ? Number(st.attributes.min_temp)
+        : 5.0;
+    const maxTemp =
+      this._config.max != null
+        ? Number(this._config.max)
+        : st?.attributes?.max_temp != null
+        ? Number(st.attributes.max_temp)
+        : 35.0;
+    const hvacMode = String(st?.state || "heat").toLowerCase();
+    const hvacAction = String(st?.attributes?.hvac_action || "").toLowerCase();
+    const presetMode = String(st?.attributes?.preset_mode || "none").toLowerCase();
+    const activeFaults = st?.attributes?.status?.active_faults || [];
+    const setpoints = st?.attributes?.status?.setpoints || {};
+    const thisSpTemp = setpoints.this_sp_temp ?? null;
+    const nextSpTemp = setpoints.next_sp_temp ?? null;
+    const name = this._config.name || st?.attributes?.friendly_name || this._config.entity;
+
+    const demandState = this._config.demandEntity
+      ? this._hass?.states?.[this._config.demandEntity]
+      : null;
+    const hasDemand = demandState && !["unknown", "unavailable"].includes(demandState.state);
+    const estimatedHeat = !hasDemand && !hvacAction;
+    const isCallingHeat = hasDemand
+      ? ["on", "true", "heating"].includes(String(demandState.state).toLowerCase()) ||
+        Number(demandState.state) > 0
+      : hvacAction ? hvacAction === "heating" :
+        (hvacMode !== "off" &&
+          currentTemp != null &&
+          targetTemp != null &&
+          Number(currentTemp) < Number(targetTemp));
+
+    return {
+      currentTemp,
+      targetTemp,
+      minTemp,
+      maxTemp,
+      hvacMode,
+      hvacAction,
+      presetMode,
+      activeFaults,
+      thisSpTemp,
+      nextSpTemp,
+      isCallingHeat,
+      estimatedHeat,
+      name,
+    };
+  }
+
+  async _ensureHistory(hours) {
+    if (!this._hass || !this._config?.entity) return;
+    const key = String(hours);
+    const cached = this._historyCache[key];
+    if (cached && Date.now() - cached.fetchedAt < 300000) {
+      return;
+    }
+    if (this._loadingHistory) return;
+
+    this._loadingHistory = true;
+    const endTime = new Date();
+    const startTime = new Date(endTime.getTime() - hours * 3600 * 1000);
+    const entities = [this._config.entity];
+    if (this._config.demandEntity) {
+      entities.push(this._config.demandEntity);
+    }
+
+    try {
+      const res = await this._hass.callWS({
+        type: "history/history_during_period",
+        start_time: startTime.toISOString(),
+        end_time: endTime.toISOString(),
+        entity_ids: entities,
+        minimal_response: false,
+        no_attributes: false,
+      });
+
+      const rawStates = res?.[this._config.entity] || [];
+      const demandStates = this._config.demandEntity
+        ? res?.[this._config.demandEntity] || []
+        : [];
+
+      const points = [];
+      for (const s of rawStates) {
+        const ts = new Date(s.lu ? s.lu * 1000 : s.last_updated || s.last_changed).getTime();
+        const attrs = s.a || s.attributes || {};
+        const cur = attrs.current_temperature != null ? Number(attrs.current_temperature) : null;
+        const tgt = attrs.temperature != null ? Number(attrs.temperature) : null;
+        const st = String(s.s || s.state || "heat").toLowerCase();
+        const act = String(attrs.hvac_action || "").toLowerCase();
+        if (!Number.isNaN(ts) && (cur != null || tgt != null)) {
+          const calling = act
+            ? act === "heating"
+            :
+            (st !== "off" && cur != null && tgt != null && cur < tgt);
+          points.push({ ts, cur, tgt, calling });
+        }
+      }
+
+      if (demandStates.length > 0 && points.length > 0) {
+        const dPts = demandStates
+          .map((d) => ({
+            ts: new Date(d.lu ? d.lu * 1000 : d.last_updated || d.last_changed).getTime(),
+            on:
+              ["on", "true", "heating"].includes(String(d.s || d.state).toLowerCase()) ||
+              Number(d.s || d.state) > 0,
+          }))
+          .filter((d) => !Number.isNaN(d.ts));
+
+        let dIdx = 0;
+        for (const p of points) {
+          while (dIdx + 1 < dPts.length && dPts[dIdx + 1].ts <= p.ts) {
+            dIdx++;
+          }
+          if (dPts[dIdx] && dPts[dIdx].ts <= p.ts) {
+            p.calling = dPts[dIdx].on;
+          }
+        }
+      }
+
+      this._historyCache[key] = {
+        fetchedAt: Date.now(),
+        startTs: startTime.getTime(),
+        endTs: endTime.getTime(),
+        points,
+      };
+    } catch (err) {
+      this._historyCache[key] = {
+        fetchedAt: Date.now(),
+        startTs: startTime.getTime(),
+        endTs: endTime.getTime(),
+        error: String(err.message || err),
+      };
+    } finally {
+      this._loadingHistory = false;
+      this._render();
+    }
+  }
+
+  _buildHistoryChartSvg() {
+    const entry = this._historyCache[String(this._rangeHours)];
+    if (!entry) {
+      return `<div class="chart-empty">Loading ${this._rangeHours}h history…</div>`;
+    }
+    if (entry.error) {
+      return `<div class="chart-empty">History could not be loaded. Check Home Assistant logs and permissions.</div>`;
+    }
+    const pts = entry.points || [];
+    if (pts.length < 2) {
+      return `<div class="chart-empty">No recorded history for the last ${this._rangeHours}h</div>`;
+    }
+
+    const w = 320;
+    const h = 110;
+    const padL = 28;
+    const padR = 8;
+    const padT = 8;
+    const padB = 18;
+    const plotW = w - padL - padR;
+    const plotH = h - padT - padB;
+
+    const allTemps = [];
+    for (const p of pts) {
+      if (p.cur != null) allTemps.push(p.cur);
+      if (p.tgt != null) allTemps.push(p.tgt);
+    }
+    const rawMin = Math.min(...allTemps);
+    const rawMax = Math.max(...allTemps);
+    const minT = Math.floor(rawMin - 0.5);
+    const maxT = Math.ceil(rawMax + 0.5);
+    const spanT = Math.max(1, maxT - minT);
+
+    const startTs = entry.startTs;
+    const endTs = entry.endTs;
+    const spanTs = Math.max(1, endTs - startTs);
+
+    const toX = (ts) => padL + ((ts - startTs) / spanTs) * plotW;
+    const toY = (temp) => padT + plotH - ((temp - minT) / spanT) * plotH;
+
+    let heatRects = "";
+    for (let i = 0; i < pts.length; i++) {
+      if (!pts[i].calling) continue;
+      const x1 = toX(pts[i].ts);
+      const nextTs = i + 1 < pts.length ? pts[i + 1].ts : endTs;
+      const x2 = Math.max(x1 + 1.5, toX(nextTs));
+      heatRects += `<rect x="${x1.toFixed(1)}" y="${padT}" width="${(x2 - x1).toFixed(1)}" height="${plotH}" fill="rgba(255, 111, 0, 0.14)" />`;
+    }
+
+    const tgtCoords = [];
+    let lastTgt = null;
+    for (const p of pts) {
+      if (p.tgt == null) continue;
+      const x = toX(p.ts);
+      const y = toY(p.tgt);
+      if (lastTgt != null) {
+        tgtCoords.push(`${x.toFixed(1)},${toY(lastTgt).toFixed(1)}`);
+      }
+      tgtCoords.push(`${x.toFixed(1)},${y.toFixed(1)}`);
+      lastTgt = p.tgt;
+    }
+    if (lastTgt != null) {
+      tgtCoords.push(`${(padL + plotW).toFixed(1)},${toY(lastTgt).toFixed(1)}`);
+    }
+
+    const curCoords = pts
+      .filter((p) => p.cur != null)
+      .map((p) => `${toX(p.ts).toFixed(1)},${toY(p.cur).toFixed(1)}`);
+
+    const midT = ((minT + maxT) / 2).toFixed(0);
+    const startDate = new Date(startTs);
+    const startLabel =
+      this._rangeHours <= 24
+        ? startDate.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false })
+        : startDate.toLocaleDateString([], { weekday: "short", day: "numeric" });
+
+    return `
+      <div class="chart-tap-area" id="chart-close-area" title="Tap to collapse graph">
+        <svg class="history-svg" viewBox="0 0 ${w} ${h}">
+          ${heatRects}
+          <line x1="${padL}" y1="${padT}" x2="${padL + plotW}" y2="${padT}" stroke="rgba(255,255,255,0.08)" stroke-width="1" />
+          <line x1="${padL}" y1="${padT + plotH / 2}" x2="${padL + plotW}" y2="${padT + plotH / 2}" stroke="rgba(255,255,255,0.08)" stroke-width="1" />
+          <line x1="${padL}" y1="${padT + plotH}" x2="${padL + plotW}" y2="${padT + plotH}" stroke="rgba(255,255,255,0.14)" stroke-width="1" />
+
+          <text x="${padL - 4}" y="${padT + 4}" text-anchor="end" class="axis-txt">${maxT}°</text>
+          <text x="${padL - 4}" y="${padT + plotH / 2 + 3}" text-anchor="end" class="axis-txt">${midT}°</text>
+          <text x="${padL - 4}" y="${padT + plotH}" text-anchor="end" class="axis-txt">${minT}°</text>
+
+          <text x="${padL}" y="${h - 3}" text-anchor="start" class="axis-txt">${startLabel}</text>
+          <text x="${padL + plotW}" y="${h - 3}" text-anchor="end" class="axis-txt">Now</text>
+
+          ${
+            tgtCoords.length >= 2
+              ? `<polyline fill="none" stroke="#42a5f5" stroke-width="1.4" stroke-dasharray="3,2" points="${tgtCoords.join(" ")}" />`
+              : ""
+          }
+          ${
+            curCoords.length >= 2
+              ? `<polyline fill="none" stroke="#ff8f00" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" points="${curCoords.join(" ")}" />`
+              : ""
+          }
+        </svg>
+        <div class="chart-legend">
+          <span><i class="leg-dot cur"></i>Actual</span>
+          <span><i class="leg-dot tgt"></i>Target</span>
+          <span><i class="leg-dot heat"></i>Heating (may be estimated)</span>
+        </div>
+      </div>
+    `;
+  }
+
+  _getStatusOverlay(server, effectivePreset, isZoneOff) {
+    if (Array.isArray(server.activeFaults) && server.activeFaults.length > 0) {
+      const faultType = server.activeFaults[0]?.faultType || "Controller fault";
+      return { icon: "mdi:alert-circle", bg: "#e53935", title: faultType };
+    }
+    if (server.hvacMode === "off" || isZoneOff) {
+      return {
+        icon: "mdi:snowflake",
+        bg: "#1e88e5",
+        title: "Off / Frost Protection",
+      };
+    }
+    if (effectivePreset === "eco") {
+      return { icon: "mdi:leaf", bg: "#5aa632", title: "Eco Mode (-3°C)" };
+    }
+    if (effectivePreset === "away") {
+      return { icon: "mdi:bag-suitcase", bg: "#fb8c00", title: "Away Setback" };
+    }
+    if (effectivePreset === "temporary" || effectivePreset === "permanent") {
+      return {
+        icon: "mdi:hand-pointing-up",
+        bg: "#039be5",
+        title: effectivePreset === "permanent" ? "Permanent Hold" : "Temporary Override",
+      };
+    }
+    if (
+      effectivePreset === "none" &&
+      server.targetTemp != null &&
+      server.thisSpTemp != null &&
+      server.nextSpTemp != null &&
+      Number(server.targetTemp) === Number(server.nextSpTemp) &&
+      Number(server.thisSpTemp) !== Number(server.nextSpTemp)
+    ) {
+      return {
+        icon: "mdi:trending-up",
+        bg: "#ff6f00",
+        title: `Optimum Start (Pre-heating to ${Number(server.nextSpTemp).toFixed(1)}°C)`,
+      };
+    }
+    return null;
+  }
+
+  _syncOptimisticWithState() {
+    if (!this._optimistic) return;
+    const st = this._hass?.states?.[this._config.entity];
+    const server = this._getServerValues();
+    const targetMatches =
+      this._optimistic.targetTemp === undefined ||
+      Number(server.targetTemp) === Number(this._optimistic.targetTemp);
+    const presetMatches =
+      this._optimistic.presetMode === undefined ||
+      server.presetMode === String(this._optimistic.presetMode).toLowerCase();
+
+    const updatedStr = st?.last_updated || null;
+    const remoteSuperseded =
+      updatedStr &&
+      updatedStr !== this._lastEntityUpdated &&
+      Date.now() - this._optimisticAt > 3000;
+
+    if ((targetMatches && presetMatches) || remoteSuperseded) {
+      clearTimeout(this._rollbackTimer);
+      this._optimistic = null;
+      this._toast = "";
+    }
+  }
+
+  _applyOptimistic(patch, actionFn) {
+    const server = this._getServerValues();
+    const previous = this._optimistic
+      ? { ...this._optimistic }
+      : {
+          targetTemp: server.targetTemp,
+          presetMode: server.presetMode,
+        };
+
+    this._optimistic = {
+      ...previous,
+      ...patch,
+      _snapshot: previous,
+    };
+    this._optimisticAt = Date.now();
+    this._toast = "";
+    this._render();
+
+    clearTimeout(this._rollbackTimer);
+    this._rollbackTimer = setTimeout(() => {
+      if (this._optimistic) {
+        this._optimistic = null;
+        this._toast = "";
+        this._render();
+      }
+    }, 15000);
+
+    Promise.resolve()
+      .then(actionFn)
+      .catch(() => {
+        clearTimeout(this._rollbackTimer);
+        this._optimistic = previous;
+        this._toast = "Honeywell failed — restored";
+        this._render();
+        setTimeout(() => {
+          this._toast = "";
+          this._render();
+        }, 4000);
+      });
+  }
+
+  _setSetpoint(newTemp, forcePreset = null) {
+    const server = this._getServerValues();
+    if (server.targetTemp == null) return;
+    const clamped = Math.max(
+      server.minTemp,
+      Math.min(server.maxTemp, Math.round(Number(newTemp) * 2) / 2)
+    );
+    const currentPreset = this._optimistic?.presetMode ?? server.presetMode;
+    const nextPreset =
+      forcePreset || (currentPreset === "none" ? "temporary" : currentPreset);
+
+    this._applyOptimistic({ targetTemp: clamped, presetMode: nextPreset }, async () => {
+      await this._hass.callService("climate", "set_temperature", {
+        entity_id: this._config.entity,
+        temperature: clamped,
+      });
+      if (forcePreset) {
+        await this._hass.callService("climate", "set_preset_mode", {
+          entity_id: this._config.entity,
+          preset_mode: forcePreset,
+        });
+      }
+    });
+  }
+
+  _setPreset(mode) {
+    const normalized = String(mode).toLowerCase();
+    this._applyOptimistic({ presetMode: normalized }, () =>
+      this._hass.callService("climate", "set_preset_mode", {
+        entity_id: this._config.entity,
+        preset_mode: mode,
+      })
+    );
+  }
+
+  _setExpandedState(nextExpanded) {
+    this._expanded = nextExpanded;
+    if (this._expanded) {
+      this._ensureHistory(this._rangeHours);
+    }
+    this._render();
+  }
+
+  _render() {
+    if (!this.shadowRoot || !this._config) return;
+    const state = this._hass?.states?.[this._config.entity];
+    if (!state || ["unavailable", "unknown"].includes(state.state)) {
+      this.shadowRoot.innerHTML = `<ha-card style="padding: 16px; color: var(--primary-text-color);">Evohome entity unavailable: ${this._config.entity}</ha-card>`;
+      return;
+    }
+    const server = this._getServerValues();
+    const targetTemp =
+      this._optimistic?.targetTemp !== undefined
+        ? this._optimistic.targetTemp
+        : server.targetTemp;
+    const presetMode =
+      this._optimistic?.presetMode !== undefined
+        ? String(this._optimistic.presetMode).toLowerCase()
+        : server.presetMode;
+
+    const isZoneOff =
+      server.hvacMode === "off" ||
+      (presetMode === "permanent" &&
+        targetTemp != null &&
+        Number(targetTemp) <= server.minTemp);
+
+    const curText =
+      server.currentTemp != null ? `${Number(server.currentTemp).toFixed(1)}°C` : "--°C";
+    const tgtText = isZoneOff
+      ? "Off"
+      : targetTemp != null
+      ? `${Number(targetTemp).toFixed(1)}°C`
+      : "--°C";
+    const pillText = isZoneOff ? "OFF" : tgtText;
+
+    const hasOverride = presetMode === "temporary" || presetMode === "permanent";
+    const showPerm = presetMode === "temporary";
+    const isPending = Boolean(this._optimistic);
+    const overlay = this._getStatusOverlay(server, presetMode, isZoneOff);
+
+    this.shadowRoot.innerHTML = `
+      <style>
+        ha-card {
+          padding: 10px 12px;
+          display: flex;
+          flex-direction: column;
+          gap: 0;
+          color: var(--primary-text-color);
+        }
+        .top-row {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 8px;
+        }
+        .zone-info {
+          display: flex;
+          align-items: center;
+          gap: 9px;
+          min-width: 0;
+          flex: 1;
+          cursor: pointer;
+        }
+        .badge-wrap {
+          position: relative;
+          width: 30px;
+          height: 30px;
+          flex-shrink: 0;
+        }
+        .badge {
+          width: 30px;
+          height: 30px;
+          border-radius: 50%;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          background: ${
+            server.isCallingHeat && !isZoneOff
+              ? "rgba(255, 111, 0, 0.28)"
+              : "rgba(255, 111, 0, 0.14)"
+          };
+          color: #ff6f00;
+        }
+        .status-overlay {
+          position: absolute;
+          right: -3px;
+          bottom: -3px;
+          width: 15px;
+          height: 15px;
+          border-radius: 50%;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          color: #ffffff;
+          border: 1.5px solid var(--card-background-color, #1c1c1c);
+          box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+        }
+        .title-block {
+          min-width: 0;
+          flex: 1;
+        }
+        .title-row {
+          display: flex;
+          align-items: center;
+          gap: 5px;
+        }
+        .title {
+          font-size: 0.92rem;
+          font-weight: 600;
+          white-space: nowrap;
+          overflow: hidden;
+          text-overflow: ellipsis;
+        }
+        .heat-flame {
+          color: #ff6f00;
+          flex-shrink: 0;
+          display: inline-flex;
+        }
+        .temps {
+          font-size: 0.78rem;
+          opacity: 0.8;
+          white-space: nowrap;
+          margin-top: 1px;
+        }
+        .controls {
+          display: flex;
+          align-items: center;
+          gap: 5px;
+          flex-shrink: 0;
+        }
+        .step-btn {
+          width: 28px;
+          height: 28px;
+          border-radius: 7px;
+          border: 1px solid var(--divider-color, rgba(255,255,255,0.16));
+          background: var(--secondary-background-color);
+          color: var(--primary-text-color);
+          font-size: 1rem;
+          line-height: 1;
+          cursor: pointer;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          padding: 0;
+        }
+        .step-btn:active {
+          transform: scale(0.95);
+        }
+        .off-btn {
+          height: 28px;
+          padding: 0 8px;
+          border-radius: 7px;
+          border: 1px solid rgba(30, 136, 229, 0.45);
+          background: var(--secondary-background-color);
+          color: #64b5f6;
+          font-size: 0.73rem;
+          font-weight: 600;
+          cursor: pointer;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+        }
+        .off-btn:active {
+          transform: scale(0.95);
+        }
+        .target-pill {
+          min-width: 44px;
+          text-align: center;
+          font-size: 0.85rem;
+          font-weight: 600;
+        }
+        .target-pill.is-off {
+          color: #64b5f6;
+          letter-spacing: 0.03em;
+        }
+        .history-drawer {
+          overflow: hidden;
+          max-height: 0;
+          opacity: 0;
+          margin-top: 0;
+          padding-top: 0;
+          border-top: 1px solid transparent;
+          transition:
+            max-height 0.28s cubic-bezier(0.4, 0, 0.2, 1),
+            opacity 0.22s ease,
+            margin-top 0.28s ease,
+            padding-top 0.28s ease,
+            border-color 0.22s ease;
+        }
+        .history-drawer.open {
+          max-height: 210px;
+          opacity: 1;
+          margin-top: 8px;
+          padding-top: 8px;
+          border-top-color: var(--divider-color, rgba(255,255,255,0.12));
+        }
+        .history-inner {
+          display: flex;
+          flex-direction: column;
+          gap: 6px;
+        }
+        .history-header {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 8px;
+        }
+        .history-label {
+          font-size: 0.74rem;
+          font-weight: 600;
+          opacity: 0.78;
+        }
+        .range-pills {
+          display: flex;
+          gap: 4px;
+        }
+        .range-btn {
+          padding: 2px 7px;
+          border-radius: 6px;
+          border: 1px solid var(--divider-color, rgba(255,255,255,0.16));
+          background: var(--secondary-background-color);
+          color: var(--primary-text-color);
+          font-size: 0.7rem;
+          font-weight: 600;
+          cursor: pointer;
+          opacity: 0.7;
+        }
+        .range-btn.active {
+          opacity: 1;
+          border-color: #ff8f00;
+          color: #ff8f00;
+        }
+        .chart-tap-area {
+          cursor: pointer;
+        }
+        .history-svg {
+          width: 100%;
+          height: 110px;
+          display: block;
+        }
+        .axis-txt {
+          font-size: 9px;
+          fill: var(--secondary-text-color, #9e9e9e);
+        }
+        .chart-legend {
+          display: flex;
+          align-items: center;
+          justify-content: flex-end;
+          gap: 12px;
+          font-size: 0.7rem;
+          opacity: 0.8;
+          margin-top: 2px;
+        }
+        .leg-dot {
+          display: inline-block;
+          width: 8px;
+          height: 8px;
+          border-radius: 2px;
+          margin-right: 4px;
+          vertical-align: middle;
+        }
+        .leg-dot.cur {
+          background: #ff8f00;
+        }
+        .leg-dot.tgt {
+          background: #42a5f5;
+        }
+        .leg-dot.heat {
+          background: rgba(255, 111, 0, 0.35);
+          border: 1px solid rgba(255, 111, 0, 0.6);
+        }
+        .chart-empty {
+          font-size: 0.76rem;
+          opacity: 0.7;
+          text-align: center;
+          padding: 16px 0;
+          cursor: pointer;
+        }
+        .override-bar {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 6px;
+          margin-top: 8px;
+          padding-top: 6px;
+          border-top: 1px solid var(--divider-color, rgba(255,255,255,0.1));
+          font-size: 0.75rem;
+        }
+        .override-tag {
+          opacity: 0.75;
+          font-weight: 500;
+        }
+        .override-actions {
+          display: flex;
+          gap: 5px;
+        }
+        .chip-btn {
+          padding: 3px 8px;
+          border-radius: 6px;
+          border: 1px solid var(--divider-color, rgba(255,255,255,0.18));
+          background: var(--secondary-background-color);
+          color: var(--primary-text-color);
+          font-size: 0.73rem;
+          font-weight: 600;
+          cursor: pointer;
+        }
+        .chip-btn.clear {
+          border-color: rgba(255, 152, 0, 0.5);
+          color: #ffa726;
+        }
+        .pending-dot {
+          width: 6px;
+          height: 6px;
+          border-radius: 50%;
+          background: #ffa726;
+          display: inline-block;
+        }
+        .toast {
+          margin-top: 6px;
+          font-size: 0.72rem;
+          color: #ef5350;
+          font-weight: 600;
+        }
+      </style>
+      <ha-card>
+        <div class="top-row">
+          <div class="zone-info" id="zone-toggle" role="button" tabindex="0" aria-expanded="${this._expanded}" title="Tap to ${this._expanded ? "hide" : "show"} temperature & heat history">
+            <div class="badge-wrap" title="${overlay ? overlay.title : "Following Schedule"}">
+              <div class="badge">
+                <ha-icon icon="${this._config.icon}" style="--mdc-icon-size: 17px;"></ha-icon>
+              </div>
+              ${
+                overlay
+                  ? `<div class="status-overlay" style="background:${overlay.bg};">
+                      <ha-icon icon="${overlay.icon}" style="--mdc-icon-size: 10px;"></ha-icon>
+                    </div>`
+                  : ""
+              }
+            </div>
+            <div class="title-block">
+              <div class="title-row">
+                <span class="title">${server.name}</span>
+                ${
+                  server.isCallingHeat && !isZoneOff
+                    ? `<span class="heat-flame" title="${server.estimatedHeat ? "Estimated heat demand" : "Calling for heat"}"><ha-icon icon="mdi:fire" style="--mdc-icon-size: 14px;"></ha-icon></span>`
+                    : ""
+                }
+              </div>
+              <div class="temps">Now ${curText} · Target ${tgtText}</div>
+              ${server.isCallingHeat && server.estimatedHeat ? `<div class="temps">Heating demand estimated</div>` : ""}
+            </div>
+          </div>
+          <div class="controls">
+            ${
+              !isZoneOff
+                ? `<button class="off-btn" id="btn-off" ${targetTemp == null ? "disabled" : ""} title="Set zone off permanently">Off</button>`
+                : ""
+            }
+            <button class="step-btn" id="btn-down" aria-label="Decrease setpoint" ${targetTemp == null ? "disabled" : ""} title="Decrease setpoint">−</button>
+            <span class="target-pill ${isZoneOff ? "is-off" : ""}">${pillText}</span>
+            <button class="step-btn" id="btn-up" aria-label="Increase setpoint" ${targetTemp == null ? "disabled" : ""} title="Increase setpoint">+</button>
+          </div>
+        </div>
+        <div class="history-drawer ${this._expanded ? "open" : ""}">
+          <div class="history-inner">
+            <div class="history-header">
+              <span class="history-label">Temperature & Heat History</span>
+              <div class="range-pills">
+                ${[6, 24, 72]
+                  .map(
+                    (hrs) => `
+                  <button class="range-btn ${this._rangeHours === hrs ? "active" : ""}" data-hrs="${hrs}">
+                    ${hrs === 72 ? "3d" : `${hrs}h`}
+                  </button>`
+                  )
+                  .join("")}
+              </div>
+            </div>
+            ${this._expanded ? this._buildHistoryChartSvg() : ""}
+          </div>
+        </div>
+        ${
+          hasOverride
+            ? `
+          <div class="override-bar">
+            <span class="override-tag">
+              ${isPending ? '<span class="pending-dot"></span> ' : ""}${
+                isZoneOff
+                  ? "Off (Permanent Hold)"
+                  : presetMode === "permanent"
+                  ? "Permanent Hold"
+                  : "Temporary Override"
+              }
+            </span>
+            <div class="override-actions">
+              ${
+                showPerm
+                  ? `<button class="chip-btn" id="btn-perm">Perm Hold</button>`
+                  : ""
+              }
+              <button class="chip-btn clear" id="btn-clear">Clear</button>
+            </div>
+          </div>
+        `
+            : ""
+        }
+        ${this._toast ? `<div class="toast">${this._toast}</div>` : ""}
+      </ha-card>
+    `;
+
+    this._attachListeners(targetTemp, server.minTemp);
+  }
+
+  _attachListeners(targetTemp, minTemp) {
+    const root = this.shadowRoot;
+    const base = targetTemp != null ? Number(targetTemp) : 18.0;
+
+    root.querySelector("#zone-toggle")?.addEventListener("click", () =>
+      this._setExpandedState(!this._expanded)
+    );
+    root.querySelector("#zone-toggle")?.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        this._setExpandedState(!this._expanded);
+      }
+    });
+    root.querySelector("#chart-close-area")?.addEventListener("click", () =>
+      this._setExpandedState(false)
+    );
+    root.querySelector(".chart-empty")?.addEventListener("click", () =>
+      this._setExpandedState(false)
+    );
+    root.querySelectorAll(".range-btn").forEach((el) => {
+      el.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const hrs = Number(el.dataset.hrs);
+        this._rangeHours = hrs;
+        this._ensureHistory(hrs);
+        this._render();
+      });
+    });
+
+    root.querySelector("#btn-down")?.addEventListener("click", () =>
+      this._setSetpoint(base - this._config.step)
+    );
+    root.querySelector("#btn-up")?.addEventListener("click", () =>
+      this._setSetpoint(base + this._config.step)
+    );
+    root.querySelector("#btn-off")?.addEventListener("click", () =>
+      this._setSetpoint(minTemp, "permanent")
+    );
+    root.querySelector("#btn-clear")?.addEventListener("click", () =>
+      this._setPreset("none")
+    );
+    root.querySelector("#btn-perm")?.addEventListener("click", () =>
+      this._setPreset("permanent")
+    );
+  }
+}
+
+customElements.define("evohome-zone-card", EvohomeZoneCard);
+
+window.customCards = window.customCards || [];
+window.customCards.push({
+  type: "evohome-zone-card",
+  name: "Evohome Zone Card",
+  description: "Compact Evohome zone card with smooth slide-down temperature/heat history drawer, status overlays, and live remote sync",
+});
+}
+
+// evohome-schedule-card.js
+{
+const DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+const SHORT_DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+
+function tempToColor(val, isDhw) {
+  if (isDhw) return val === "On" ? "#d92720" : "#1e88e5";
+  const t = parseFloat(val);
+  if (t < 16.0) return "#1e88e5";
+  if (t < 19.0) return "#5aa632";
+  if (t < 22.0) return "#f2b705";
+  if (t < 25.0) return "#ee7616";
+  return "#d92720";
+}
+
+function tempToTextColor(val, isDhw) {
+  if (isDhw) return "#ffffff";
+  const t = parseFloat(val);
+  return t >= 19.0 && t < 22.0 ? "#1b1b1b" : "#ffffff";
+}
+
+function timeToMinutes(t) {
+  const [h, m] = t.split(":").map(Number);
+  return h * 60 + (m || 0);
+}
+
+function snapTime10m(t) {
+  if (!/^\d{1,2}:\d{2}$/.test(t)) return null;
+  let [h, m] = t.split(":").map(Number);
+  if (h > 23 || m > 59) return null;
+  m = Math.min(50, Math.round(m / 10) * 10);
+  return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
+}
+
+function scheduleSignature(days, isDhw) {
+  if (!days || DAYS.some((day) => !Array.isArray(days[day]) || !days[day].length)) {
+    throw new Error("The controller returned an incomplete schedule.");
+  }
+  return JSON.stringify(DAYS.map((day) => days[day]
+    .map((slot) => [slot.time, isDhw ? slot.state : Number(slot.temp)])
+    .sort((a, b) => a[0].localeCompare(b[0]))));
+}
+
+function getNowPercent() {
+  const now = new Date();
+  const mins = now.getHours() * 60 + now.getMinutes() + now.getSeconds() / 60;
+  return Math.max(0, Math.min(100, (mins / 1440) * 100));
+}
+
+function getNowLabel() {
+  const now = new Date();
+  return `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+}
+
+class EvohomeScheduleCard extends HTMLElement {
+  static getConfigElement() {
+    const editor = document.createElement("evohome-plus-card-editor");
+    editor.cardType = "schedule";
+    return editor;
+  }
+
+  static getStubConfig() {
+    return { entities: [] };
+  }
+
+  constructor() {
+    super();
+    this.attachShadow({ mode: "open" });
+    this._hass = null;
+    this._config = null;
+    this._selectedEntity = null;
+    this._selectedDay = DAYS[(new Date().getDay() + 6) % 7];
+    this._schedule = null;
+    this._isDhw = false;
+    this._loading = false;
+    this._saving = false;
+    this._dirty = false;
+    this._statusMsg = "";
+    this._statusType = "info";
+    this._clockTimer = null;
+    this._fetchGeneration = 0;
+  }
+
+  connectedCallback() {
+    this._startClock();
+  }
+
+  disconnectedCallback() {
+    this._stopClock();
+  }
+
+  _startClock() {
+    this._stopClock();
+    this._clockTimer = setInterval(() => this._updateNowMarkers(), 60000);
+  }
+
+  _stopClock() {
+    if (this._clockTimer) {
+      clearInterval(this._clockTimer);
+      this._clockTimer = null;
+    }
+  }
+
+  _updateNowMarkers() {
+    if (!this.shadowRoot) return;
+    const pct = `${getNowPercent().toFixed(2)}%`;
+    const label = getNowLabel();
+    this.shadowRoot.querySelectorAll(".now-marker").forEach((el) => {
+      el.style.left = pct;
+      el.title = `Now (${label})`;
+    });
+  }
+
+  setConfig(config) {
+    if (!config.entities || !Array.isArray(config.entities) || config.entities.length === 0) {
+      throw new Error("Please define an 'entities' list in evohome-schedule-card.");
+    }
+    this._config = {
+      title: config.title || "Evohome Controller Schedules",
+      entities: config.entities.map((e) =>
+        typeof e === "string" ? { entity: e, name: null } : e
+      ),
+    };
+    if (!this._config.entities.some((item) => item.entity === this._selectedEntity)) {
+      this._selectedEntity = this._config.entities[0].entity;
+      this._schedule = null;
+      this._dirty = false;
+      if (this._hass) this._fetchSchedule();
+    }
+    this._render();
+  }
+
+  set hass(hass) {
+    const firstLoad = !this._hass;
+    const wasAvailable = this._entityAvailable();
+    this._hass = hass;
+    if (firstLoad && this._selectedEntity) {
+      this._fetchSchedule();
+    } else if (wasAvailable !== this._entityAvailable()) {
+      this._render();
+    } else {
+      this._updateLiveBadges();
+    }
+  }
+
+  getCardSize() {
+    return 7;
+  }
+
+  _getEntityLabel(item) {
+    if (item.name) return item.name;
+    const st = this._hass?.states?.[item.entity];
+    return st?.attributes?.friendly_name || item.entity;
+  }
+
+  _getLiveSummary(entityId) {
+    const st = this._hass?.states?.[entityId];
+    if (!st) return "Entity not found";
+    if (["unavailable", "unknown"].includes(st.state)) return "Entity unavailable";
+    if (entityId.startsWith("water_heater.")) {
+      const cur = st.attributes?.current_temperature;
+      return `${st.state}${cur != null ? ` (${cur}°C)` : ""}`;
+    }
+    const cur = st.attributes?.current_temperature;
+    const tgt = st.attributes?.temperature;
+    if (cur != null && tgt != null) return `${cur}°C → ${tgt}°C`;
+    if (cur != null) return `${cur}°C`;
+    return st.state;
+  }
+
+  _entityAvailable() {
+    const state = this._hass?.states?.[this._selectedEntity];
+    return Boolean(state && !["unavailable", "unknown"].includes(state.state));
+  }
+
+  _updateLiveBadges() {
+    if (!this.shadowRoot || !this._hass) return;
+    const badge = this.shadowRoot.querySelector("#live-badge");
+    if (badge && this._selectedEntity) {
+      badge.textContent = this._getLiveSummary(this._selectedEntity);
+    }
+  }
+
+  async _fetchSchedule() {
+    if (!this._hass || !this._selectedEntity) return;
+    const entity = this._selectedEntity;
+    const generation = ++this._fetchGeneration;
+    this._loading = true;
+    this._statusMsg = "Reading schedule from Evohome controller...";
+    this._statusType = "info";
+    this._render();
+
+    try {
+      const res = await this._hass.callWS({
+        type: "call_service",
+        domain: "evohome_plus",
+        service: "get_schedule",
+        service_data: { entity_id: entity },
+        return_response: true,
+      });
+      const data = res?.response;
+      scheduleSignature(data?.days, Boolean(data?.is_dhw));
+      if (generation !== this._fetchGeneration || entity !== this._selectedEntity) return;
+      this._schedule = JSON.parse(JSON.stringify(data.days));
+      this._isDhw = Boolean(data.is_dhw);
+      this._dirty = false;
+      this._statusMsg = "Loaded live schedule from Evohome controller.";
+      this._statusType = "ok";
+    } catch (err) {
+      if (generation !== this._fetchGeneration || entity !== this._selectedEntity) return;
+      this._statusMsg = `Failed to read schedule: ${err.message || err}`;
+      this._statusType = "error";
+    } finally {
+      if (generation === this._fetchGeneration && entity === this._selectedEntity) {
+        this._loading = false;
+        this._render();
+      }
+    }
+  }
+
+  async _saveSchedule() {
+    if (!this._hass || !this._selectedEntity || !this._schedule) return;
+    if (!this._entityAvailable()) {
+      this._statusMsg = "Cannot save while the entity is unavailable.";
+      this._statusType = "error";
+      this._render();
+      return;
+    }
+    const entity = this._selectedEntity;
+    const isDhw = this._isDhw;
+    const draft = JSON.parse(JSON.stringify(this._schedule));
+    let expected;
+    try {
+      expected = scheduleSignature(draft, isDhw);
+      for (const day of DAYS) {
+        const times = draft[day].map((slot) => snapTime10m(slot.time));
+        if (times.includes(null) || new Set(times).size !== times.length) {
+          throw new Error(`${day} has an invalid or duplicate switchpoint time.`);
+        }
+      }
+    } catch (err) {
+      this._statusMsg = `Cannot save: ${err.message || err}`;
+      this._statusType = "error";
+      this._render();
+      return;
+    }
+    this._saving = true;
+    this._statusMsg = "Writing schedule to Evohome controller...";
+    this._statusType = "info";
+    this._render();
+
+    try {
+      await this._hass.callWS({
+        type: "call_service",
+        domain: "evohome_plus",
+        service: "set_schedule",
+        service_data: {
+          entity_id: entity,
+          days: draft,
+        },
+      });
+    } catch (err) {
+      if (entity === this._selectedEntity) {
+        this._statusMsg = `Save failed: ${err.message || err}. The write may have been applied; reload and check before retrying.`;
+        this._statusType = "error";
+      }
+      this._saving = false;
+      this._render();
+      return;
+    }
+
+    try {
+      const res = await this._hass.callWS({
+        type: "call_service",
+        domain: "evohome_plus",
+        service: "get_schedule",
+        service_data: { entity_id: entity },
+        return_response: true,
+      });
+      if (Boolean(res?.response?.is_dhw) !== isDhw ||
+          scheduleSignature(res?.response?.days, isDhw) !== expected) {
+        throw new Error("The returned schedule does not match your changes.");
+      }
+      if (entity !== this._selectedEntity) return;
+      this._schedule = JSON.parse(JSON.stringify(res.response.days));
+      this._dirty = false;
+      this._statusMsg = "Saved and verified with Evohome.";
+      this._statusType = "ok";
+    } catch (err) {
+      if (entity !== this._selectedEntity) return;
+      this._dirty = true;
+      this._statusMsg = `Write submitted, but verification failed: ${err.message || err}. Reload and check before retrying.`;
+      this._statusType = "error";
+    } finally {
+      this._saving = false;
+      this._render();
+    }
+  }
+
+  _sortDay(day) {
+    if (!this._schedule?.[day]) return;
+    this._schedule[day].sort((a, b) => timeToMinutes(a.time) - timeToMinutes(b.time));
+  }
+
+  _addSlot() {
+    const slots = this._schedule?.[this._selectedDay];
+    if (!slots || slots.length >= 6) return;
+    const usedTimes = new Set(slots.map((s) => s.time));
+    const candidates = ["06:30", "08:30", "12:00", "16:30", "21:00", "22:30", "23:30"];
+    const nextTime = candidates.find((c) => !usedTimes.has(c)) || "18:00";
+    if (this._isDhw) {
+      slots.push({ time: nextTime, state: "On" });
+    } else {
+      slots.push({ time: nextTime, temp: 20.0 });
+    }
+    this._sortDay(this._selectedDay);
+    this._dirty = true;
+    this._render();
+  }
+
+  _removeSlot(idx) {
+    const slots = this._schedule?.[this._selectedDay];
+    if (!slots || slots.length <= 1) return;
+    slots.splice(idx, 1);
+    this._dirty = true;
+    this._render();
+  }
+
+  _copyDayTo(targetDays) {
+    if (!this._schedule?.[this._selectedDay]) return;
+    const src = JSON.stringify(this._schedule[this._selectedDay]);
+    targetDays.forEach((d) => {
+      if (d !== this._selectedDay) {
+        this._schedule[d] = JSON.parse(src);
+      }
+    });
+    this._dirty = true;
+    this._statusMsg = `Copied ${this._selectedDay} to ${targetDays.length} day(s). Click 'Save to Evohome' to apply.`;
+    this._statusType = "info";
+    this._render();
+  }
+
+  _buildTimelineSegments(dayIndex) {
+    const dayName = DAYS[dayIndex];
+    const slots = this._schedule?.[dayName] || [];
+    if (!slots.length) return [];
+
+    const prevDayName = DAYS[(dayIndex + 6) % 7];
+    const prevSlots = this._schedule?.[prevDayName] || slots;
+    const carryVal = this._isDhw
+      ? (prevSlots[prevSlots.length - 1]?.state || "Off")
+      : (prevSlots[prevSlots.length - 1]?.temp ?? 15.0);
+
+    const points = [];
+    if (timeToMinutes(slots[0].time) > 0) {
+      points.push({ min: 0, val: carryVal });
+    }
+    slots.forEach((s) => {
+      points.push({
+        min: timeToMinutes(s.time),
+        val: this._isDhw ? s.state : s.temp,
+        time: s.time,
+      });
+    });
+
+    return points.map((pt, i) => {
+      const nextMin = i + 1 < points.length ? points[i + 1].min : 1440;
+      const widthPct = ((nextMin - pt.min) / 1440) * 100;
+      return {
+        widthPct,
+        val: pt.val,
+        color: tempToColor(pt.val, this._isDhw),
+        textColor: tempToTextColor(pt.val, this._isDhw),
+        label: this._isDhw ? pt.val : `${pt.val}°`,
+      };
+    });
+  }
+
+  _render() {
+    if (!this.shadowRoot || !this._config) return;
+
+    const daySlots = this._schedule?.[this._selectedDay] || [];
+    const busy = this._loading || this._saving;
+    const nowPct = `${getNowPercent().toFixed(2)}%`;
+    const nowLabel = getNowLabel();
+
+    this.shadowRoot.innerHTML = `
+      <style>
+        ha-card {
+          padding: 16px;
+          color: var(--primary-text-color);
+        }
+        .header {
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+          margin-bottom: 12px;
+          gap: 8px;
+          flex-wrap: wrap;
+        }
+        .title {
+          font-size: 1.15rem;
+          font-weight: 600;
+        }
+        .live-badge {
+          font-size: 0.85rem;
+          padding: 4px 10px;
+          border-radius: 12px;
+          background: var(--secondary-background-color);
+          font-weight: 500;
+        }
+        .toolbar {
+          display: flex;
+          gap: 8px;
+          margin-bottom: 14px;
+          flex-wrap: wrap;
+        }
+        select {
+          flex: 1;
+          min-width: 180px;
+          padding: 8px 10px;
+          border-radius: 8px;
+          border: 1px solid var(--divider-color, #444);
+          background: var(--secondary-background-color);
+          color: var(--primary-text-color);
+          font-size: 0.95rem;
+        }
+        button {
+          padding: 8px 12px;
+          border-radius: 8px;
+          border: 1px solid var(--divider-color, #444);
+          background: var(--secondary-background-color);
+          color: var(--primary-text-color);
+          cursor: pointer;
+          font-size: 0.85rem;
+          font-weight: 500;
+        }
+        button:hover:not(:disabled) {
+          filter: brightness(1.12);
+        }
+        button:disabled {
+          opacity: 0.5;
+          cursor: not-allowed;
+        }
+        button.primary {
+          background: var(--primary-color, #03a9f4);
+          color: #fff;
+          border: none;
+          font-weight: 600;
+        }
+        button.dirty-pulse {
+          background: #ef6c00;
+          color: #fff;
+          border: none;
+        }
+        .week-grid {
+          display: flex;
+          flex-direction: column;
+          gap: 5px;
+          margin-bottom: 16px;
+        }
+        .day-row {
+          display: grid;
+          grid-template-columns: 46px 1fr;
+          align-items: center;
+          gap: 8px;
+          padding: 3px 6px;
+          border-radius: 6px;
+          cursor: pointer;
+          border: 1px solid transparent;
+        }
+        .day-row.selected {
+          border-color: var(--primary-color, #03a9f4);
+          background: var(--secondary-background-color);
+        }
+        .day-label {
+          font-size: 0.82rem;
+          font-weight: 600;
+        }
+        .bar-track {
+          position: relative;
+          display: flex;
+          height: 22px;
+          border-radius: 5px;
+          overflow: hidden;
+          width: 100%;
+          background: #263238;
+        }
+        .bar-seg {
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          font-size: 0.7rem;
+          font-weight: 600;
+          color: #fff;
+          overflow: hidden;
+          white-space: nowrap;
+          border-right: 1px solid rgba(0,0,0,0.25);
+        }
+        .now-marker {
+          position: absolute;
+          top: 0;
+          bottom: 0;
+          width: 3px;
+          background: #ff1744;
+          box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.85), 0 0 6px rgba(255, 23, 68, 0.7);
+          transform: translateX(-1.5px);
+          pointer-events: none;
+          z-index: 2;
+        }
+        .now-marker::before {
+          content: "";
+          position: absolute;
+          top: 0;
+          left: 50%;
+          transform: translateX(-50%);
+          border-left: 5px solid transparent;
+          border-right: 5px solid transparent;
+          border-top: 6px solid #ff1744;
+          filter: drop-shadow(0 0 1px rgba(0, 0, 0, 0.9));
+        }
+        .time-scale {
+          display: flex;
+          justify-content: space-between;
+          padding-left: 54px;
+          font-size: 0.7rem;
+          opacity: 0.65;
+          margin-top: -2px;
+          margin-bottom: 10px;
+        }
+        .editor-box {
+          background: var(--secondary-background-color);
+          border-radius: 10px;
+          padding: 12px;
+          margin-bottom: 12px;
+        }
+        .editor-header {
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+          margin-bottom: 10px;
+          flex-wrap: wrap;
+          gap: 6px;
+        }
+        .slots-list {
+          display: flex;
+          flex-direction: column;
+          gap: 8px;
+        }
+        .slot-row {
+          display: flex;
+          align-items: center;
+          gap: 8px;
+        }
+        input[type="time"], input[type="number"] {
+          padding: 6px 8px;
+          border-radius: 6px;
+          border: 1px solid var(--divider-color, #444);
+          background: var(--card-background-color, #1c1c1c);
+          color: var(--primary-text-color);
+          font-size: 0.9rem;
+        }
+        input[type="number"] {
+          width: 72px;
+        }
+        .copy-bar {
+          display: flex;
+          gap: 6px;
+          flex-wrap: wrap;
+          margin-top: 12px;
+          padding-top: 10px;
+          border-top: 1px solid var(--divider-color, #444);
+        }
+        .footer {
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+          gap: 10px;
+          flex-wrap: wrap;
+        }
+        .status {
+          font-size: 0.82rem;
+          opacity: 0.9;
+        }
+        .status.error { color: #ef5350; font-weight: 600; }
+        .status.ok { color: #66bb6a; }
+      </style>
+
+      <ha-card>
+        <div class="header">
+          <div class="title">${this._config.title}</div>
+          <div class="live-badge" id="live-badge">${this._getLiveSummary(this._selectedEntity)}</div>
+        </div>
+
+        <div class="toolbar">
+          <select id="zone-select" ${busy ? "disabled" : ""}>
+            ${this._config.entities
+              .map(
+                (item) => `
+              <option value="${item.entity}" ${item.entity === this._selectedEntity ? "selected" : ""}>
+                ${this._getEntityLabel(item)}
+              </option>`
+              )
+              .join("")}
+          </select>
+          <button id="btn-reload" ${busy ? "disabled" : ""}>↻ Reload</button>
+        </div>
+
+        ${
+          this._schedule
+            ? `
+          <div class="week-grid">
+            ${DAYS.map((day, idx) => {
+              const segs = this._buildTimelineSegments(idx);
+              return `
+                <div class="day-row ${day === this._selectedDay ? "selected" : ""}" data-day="${day}" role="button" tabindex="0" aria-label="Edit ${day}" aria-pressed="${day === this._selectedDay}">
+                  <div class="day-label">${SHORT_DAYS[idx]}</div>
+                  <div class="bar-track">
+                    ${segs
+                      .map(
+                        (s) => `
+                      <div class="bar-seg" style="width:${s.widthPct}%; background:${s.color}; color:${s.textColor};" title="${s.label}">
+                        ${s.widthPct >= 9 ? s.label : ""}
+                      </div>`
+                      )
+                      .join("")}
+                    <div class="now-marker" style="left:${nowPct};" title="Now (${nowLabel})"></div>
+                  </div>
+                </div>`;
+            }).join("")}
+          </div>
+          <div class="time-scale">
+            <span>00:00</span><span>06:00</span><span>12:00</span><span>18:00</span><span>24:00</span>
+          </div>
+
+          <div class="editor-box">
+            <div class="editor-header">
+              <strong>Editing: ${this._selectedDay} (${daySlots.length}/6 switchpoints)</strong>
+              <button id="btn-add-slot" ${daySlots.length >= 6 || busy ? "disabled" : ""}>+ Add Switchpoint</button>
+            </div>
+
+            <div class="slots-list">
+              ${daySlots
+                .map(
+                  (slot, i) => `
+                <div class="slot-row">
+                  <input type="time" step="600" class="slot-time" data-idx="${i}" value="${slot.time}" aria-label="Switchpoint ${i + 1} time" ${busy ? "disabled" : ""} />
+                  ${
+                    this._isDhw
+                      ? `<select class="slot-dhw" data-idx="${i}" aria-label="Switchpoint ${i + 1} hot water state" ${busy ? "disabled" : ""}>
+                          <option value="On" ${slot.state === "On" ? "selected" : ""}>Hot Water ON</option>
+                          <option value="Off" ${slot.state === "Off" ? "selected" : ""}>Hot Water OFF</option>
+                        </select>`
+                      : `<input type="number" min="5" max="35" step="0.5" class="slot-temp" data-idx="${i}" value="${slot.temp}" aria-label="Switchpoint ${i + 1} temperature in Celsius" ${busy ? "disabled" : ""} /> <span>°C</span>`
+                  }
+                  <button class="btn-del-slot" data-idx="${i}" ${daySlots.length <= 1 || busy ? "disabled" : ""} aria-label="Remove switchpoint ${i + 1}" title="Remove switchpoint">✕</button>
+                </div>`
+                )
+                .join("")}
+            </div>
+
+            <div class="copy-bar">
+              <button id="copy-weekdays" ${busy ? "disabled" : ""}>Copy to Mon–Fri</button>
+              <button id="copy-weekend" ${busy ? "disabled" : ""}>Copy to Sat–Sun</button>
+              <button id="copy-all" ${busy ? "disabled" : ""}>Copy to All 7 Days</button>
+            </div>
+          </div>
+        `
+            : `<div style="padding:16px 0; opacity:0.75;">${this._loading ? "Loading controller schedule..." : "No schedule loaded."}</div>`
+        }
+
+        <div class="footer">
+          <div class="status ${this._statusType}" role="status" aria-live="polite">${this._statusMsg}</div>
+          <button id="btn-save" class="${this._dirty ? "dirty-pulse" : "primary"}" ${busy || !this._schedule || !this._dirty || !this._entityAvailable() ? "disabled" : ""}>
+            ${this._saving ? "Saving..." : this._dirty ? "Save Changes to Evohome *" : "Save to Evohome"}
+          </button>
+        </div>
+      </ha-card>
+    `;
+
+    this._attachListeners();
+  }
+
+  _attachListeners() {
+    const root = this.shadowRoot;
+
+    root.querySelector("#zone-select")?.addEventListener("change", (e) => {
+      if (this._dirty && !confirm("Discard unsaved schedule edits for this zone?")) {
+        e.target.value = this._selectedEntity;
+        return;
+      }
+      this._selectedEntity = e.target.value;
+      this._schedule = null;
+      this._dirty = false;
+      this._fetchSchedule();
+    });
+
+    root.querySelector("#btn-reload")?.addEventListener("click", () => {
+      if (!this._dirty || confirm("Discard unsaved schedule edits and reload?")) {
+        this._fetchSchedule();
+      }
+    });
+    root.querySelector("#btn-save")?.addEventListener("click", () => this._saveSchedule());
+    root.querySelector("#btn-add-slot")?.addEventListener("click", () => this._addSlot());
+
+    root.querySelectorAll(".day-row").forEach((row) => {
+      const selectDay = () => {
+        this._selectedDay = row.dataset.day;
+        this._render();
+      };
+      row.addEventListener("click", selectDay);
+      row.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          selectDay();
+        }
+      });
+    });
+
+    root.querySelectorAll(".slot-time").forEach((inp) => {
+      inp.addEventListener("change", (e) => {
+        const idx = Number(e.target.dataset.idx);
+        const snapped = snapTime10m(e.target.value);
+        if (!snapped || this._schedule[this._selectedDay].some(
+          (slot, index) => index !== idx && snapTime10m(slot.time) === snapped
+        )) {
+          this._statusMsg = "Choose a valid time that does not duplicate another switchpoint.";
+          this._statusType = "error";
+          this._render();
+          return;
+        }
+        this._schedule[this._selectedDay][idx].time = snapped;
+        this._sortDay(this._selectedDay);
+        this._dirty = true;
+        this._render();
+      });
+    });
+
+    root.querySelectorAll(".slot-temp").forEach((inp) => {
+      inp.addEventListener("change", (e) => {
+        const idx = Number(e.target.dataset.idx);
+        let val = parseFloat(e.target.value);
+        if (!Number.isFinite(val) || val < 5 || val > 35 || !Number.isInteger(val * 2)) {
+          this._statusMsg = "Enter a temperature between 5°C and 35°C in 0.5°C steps.";
+          this._statusType = "error";
+          this._render();
+          return;
+        }
+        this._schedule[this._selectedDay][idx].temp = val;
+        this._dirty = true;
+        this._render();
+      });
+    });
+
+    root.querySelectorAll(".slot-dhw").forEach((sel) => {
+      sel.addEventListener("change", (e) => {
+        const idx = Number(e.target.dataset.idx);
+        this._schedule[this._selectedDay][idx].state = e.target.value;
+        this._dirty = true;
+        this._render();
+      });
+    });
+
+    root.querySelectorAll(".btn-del-slot").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        const idx = Number(e.currentTarget.dataset.idx);
+        this._removeSlot(idx);
+      });
+    });
+
+    root.querySelector("#copy-weekdays")?.addEventListener("click", () =>
+      this._copyDayTo(["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"])
+    );
+    root.querySelector("#copy-weekend")?.addEventListener("click", () =>
+      this._copyDayTo(["Saturday", "Sunday"])
+    );
+    root.querySelector("#copy-all")?.addEventListener("click", () =>
+      this._copyDayTo(DAYS)
+    );
+  }
+}
+
+customElements.define("evohome-schedule-card", EvohomeScheduleCard);
+
+window.customCards = window.customCards || [];
+window.customCards.push({
+  type: "evohome-schedule-card",
+  name: "Evohome Native Schedule Card",
+  description: "Read and write native 7-day schedules stored on Honeywell Evohome controllers",
+});
+}
