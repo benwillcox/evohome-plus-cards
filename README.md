@@ -74,7 +74,8 @@ entities are available.
 - A mode card uses a controller or hot-water entity. Its entity list shows
   recognised Evohome controllers and hot water; an existing selection remains
   available even if it is not recognised. It offers timer buttons as well as
-  press-and-hold.
+  press-and-hold. Hot-water Off sets a permanent override; Auto returns it to
+  its schedule.
 - A zone card can show one or more recognised climate zones, with independent
   controls and history. Add zones in the editor and drag them into order, or
   use the move buttons. Existing single-zone configurations still work. Unless

@@ -211,3 +211,48 @@ test("timed hot-water failure does not fall back to an untimed override", async 
   assert.equal(calls.length, 1);
   assert.equal(calls[0][1], "set_dhw_override");
 });
+
+test("hot-water Off requests a permanent override with or without preset fallback", async () => {
+  const Mode = cardClass("evohome-mode-card");
+  for (const usePresetFallback of [false, true]) {
+    const card = new Mode();
+    const calls = [];
+    card._config = { entity: "water_heater.hot", systemServiceDomain: "evohome", usePresetFallback };
+    card._hass = { callService: async (domain, service, data) => {
+      calls.push({ domain, service, data: { ...data } });
+    } };
+    let action;
+    card._applyOptimisticMode = (_mode, _suffix, run) => { action = run(); };
+    card._triggerDhwMode("off");
+    await action;
+    assert.deepEqual(calls, [{
+      domain: "water_heater",
+      service: "set_away_mode",
+      data: { entity_id: "water_heater.hot", away_mode: true },
+    }]);
+  }
+});
+
+test("hot-water Auto and Boost retain their existing actions", async () => {
+  const Mode = cardClass("evohome-mode-card");
+  const card = new Mode();
+  const calls = [];
+  card._config = { entity: "water_heater.hot", systemServiceDomain: "evohome", usePresetFallback: false };
+  card._hass = { callService: async (domain, service, data, target) => {
+    calls.push({ domain, service, data: JSON.parse(JSON.stringify(data)), target: target ? { ...target } : null });
+  } };
+  let action;
+  card._applyOptimisticMode = (_mode, _suffix, run) => { action = run(); };
+  card._triggerDhwMode("auto");
+  await action;
+  card._triggerDhwMode("on", 2);
+  await action;
+  assert.deepEqual(calls, [
+    { domain: "water_heater", service: "set_operation_mode", data: {
+      entity_id: "water_heater.hot", operation_mode: "auto",
+    }, target: null },
+    { domain: "evohome", service: "set_dhw_override", data: {
+      state: "on", duration: { hours: 2 },
+    }, target: { entity_id: "water_heater.hot" } },
+  ]);
+});

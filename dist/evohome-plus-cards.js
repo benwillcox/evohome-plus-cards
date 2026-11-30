@@ -510,6 +510,13 @@ class EvohomeModeCard extends HTMLElement {
     }
 
     this._applyOptimisticMode(opMode, suffix, async () => {
+      if (opMode === "off") {
+        await this._hass.callService("water_heater", "set_away_mode", {
+          entity_id: this._config.entity,
+          away_mode: true,
+        });
+        return;
+      }
       if (hours && opMode === "on" && !this._config.usePresetFallback) {
         await this._hass.callService(
           this._config.systemServiceDomain,
