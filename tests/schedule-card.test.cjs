@@ -23,6 +23,32 @@ function createCard() {
   return card;
 }
 
+test("schedule starts compact and expands without losing unsaved changes", () => {
+  const card = createCard();
+  card._render = Object.getPrototypeOf(card)._render;
+  const buttons = {};
+  card.shadowRoot = {
+    querySelector: (selector) => selector === "#btn-expand"
+      ? { addEventListener: (event, callback) => { buttons[event] = callback; } }
+      : null,
+    querySelectorAll: () => [],
+  };
+  card._config = { title: "Schedule", entities: [{ entity: "climate.living" }] };
+  card._schedule = schedule();
+  card._dirty = true;
+  card._render();
+  assert.match(card.shadowRoot.innerHTML, /class="compact-mode"/);
+  assert.match(card.shadowRoot.innerHTML, /Unsaved changes/);
+  assert.equal(card.getCardSize(), 2);
+  buttons.click();
+  assert.equal(card._expanded, true);
+  assert.equal(card._dirty, true);
+  assert.equal(card.getCardSize(), 7);
+  buttons.click();
+  assert.equal(card._expanded, false);
+  assert.equal(card._dirty, true);
+});
+
 test("schedule card writes and verifies the returned schedule", async () => {
   const card = createCard();
   const calls = [];

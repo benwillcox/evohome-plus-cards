@@ -25,11 +25,17 @@ test("the distributed module registers all cards and their editor", () => {
 
 function editorClass() {
   class Element {
-    constructor(tag) { this.tag = tag; this.children = []; this.listeners = {}; }
+    constructor(tag) {
+      this.tag = tag; this.children = []; this.listeners = {}; this.style = {};
+      this.classList = { add() {}, remove() {} };
+    }
     attachShadow() { this.shadowRoot = new Element("shadow"); }
     append(...children) { this.children.push(...children); }
     replaceChildren() { this.children = []; }
     addEventListener(name, callback) { this.listeners[name] = callback; }
+    setAttribute(name, value) { this[name] = value; }
+    setPointerCapture() {}
+    getBoundingClientRect() { return this.rect; }
     dispatchEvent(event) { this.event = event; }
   }
   const elements = new Map();
@@ -177,19 +183,39 @@ test("zone editor selects only zones and preserves legacy settings when adding a
     "climate.zone": { attributes: { status: { zone_id: "2" } } },
     "water_heater.hot": { attributes: { status: { dhw_id: "3" } } },
   } };
-  const labels = () => editor.shadowRoot.children.find((child) => child.tag === "fieldset")
-    .children.filter((child) => child.tag === "label");
-  assert.deepEqual(labels().map((label) => label.children[1].textContent), [
-    "climate.saved (not recognised; uncheck to remove)", "climate.zone",
-  ]);
+  const fieldset = () => editor.shadowRoot.children.find((child) => child.tag === "fieldset");
+  const rows = () => fieldset().children[1].children;
+  assert.equal(rows()[0].children[1].textContent, "climate.saved (not recognised)");
+  assert.deepEqual(fieldset().children[2].children.map((option) => option.value), ["", "climate.zone"]);
   assert.deepEqual(editor.shadowRoot.children.filter((child) => child.tag === "label")
     .map((label) => label.children[0].textContent), ["Display name"]);
-  labels()[1].children[0].checked = true;
-  labels()[1].children[0].listeners.change();
+  fieldset().children[2].value = "climate.zone";
+  fieldset().children[2].listeners.change();
   assert.deepEqual(Array.from(editor.event.detail.config.entities), ["climate.saved", "climate.zone"]);
   assert.equal(editor.event.detail.config.min, 8);
   assert.equal(editor.event.detail.config.demand_entity, "sensor.demand");
-  labels()[0].children[0].checked = false;
-  labels()[0].children[0].listeners.change();
+  rows()[0].children[4].listeners.click();
   assert.deepEqual(Array.from(editor.event.detail.config.entities), ["climate.zone"]);
+});
+
+test("zone editor drag and keyboard buttons preserve entity objects and order", () => {
+  const Editor = editorClass().get("evohome-plus-card-editor");
+  const editor = new Editor();
+  editor.cardType = "zone";
+  editor.setConfig({ entities: ["climate.a", { entity: "climate.b", name: "B" }, "climate.c"] });
+  editor.hass = { states: Object.fromEntries(["a", "b", "c"].map((id) =>
+    [`climate.${id}`, { attributes: { status: { zone_id: id } } }]
+  )) };
+  const rows = () => editor.shadowRoot.children.find((child) => child.tag === "fieldset").children[1].children;
+  rows().forEach((row, i) => { row.rect = { top: i * 40, height: 40 }; });
+  const handle = rows()[0].children[0];
+  handle.listeners.pointerdown({ button: 0, clientY: 10, pointerId: 1 });
+  handle.listeners.pointermove({ clientY: 120 });
+  handle.listeners.pointerup({ clientY: 120 });
+  assert.deepEqual(Array.from(editor.event.detail.config.entities, (item) => typeof item === "string" ? item : item.entity),
+    ["climate.b", "climate.c", "climate.a"]);
+  assert.equal(editor.event.detail.config.entities[0].name, "B");
+  rows()[2].children[2].listeners.click();
+  assert.deepEqual(Array.from(editor.event.detail.config.entities, (item) => typeof item === "string" ? item : item.entity),
+    ["climate.b", "climate.a", "climate.c"]);
 });

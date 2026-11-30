@@ -580,9 +580,7 @@ class EvohomeZoneCard extends HTMLElement {
 
     const curText =
       server.currentTemp != null ? `${Number(server.currentTemp).toFixed(1)}°C` : "--°C";
-    const tgtText = isZoneOff
-      ? "Off"
-      : targetTemp != null
+    const tgtText = targetTemp != null
       ? `${Number(targetTemp).toFixed(1)}°C`
       : "--°C";
     const pillText = isZoneOff ? "OFF" : tgtText;
@@ -594,6 +592,10 @@ class EvohomeZoneCard extends HTMLElement {
 
     this.shadowRoot.innerHTML = `
       <style>
+        :host {
+          display: block;
+          container-type: inline-size;
+        }
         ha-card {
           padding: 10px 12px;
           display: flex;
@@ -874,6 +876,17 @@ class EvohomeZoneCard extends HTMLElement {
           font-size: 0.72rem;
           color: #ef5350;
           font-weight: 600;
+        }
+        @container (max-width: 350px) {
+          .top-row { flex-wrap: wrap; }
+          .zone-info { flex-basis: 100%; }
+          .controls { margin-left: auto; }
+        }
+        @container (max-width: 220px) {
+          ha-card { padding: 8px; }
+          .zone-info { gap: 6px; }
+          .badge-wrap, .badge { width: 24px; height: 24px; }
+          .temps { font-size: 0.7rem; }
         }
       </style>
       <ha-card>

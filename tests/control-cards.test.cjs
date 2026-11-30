@@ -30,6 +30,22 @@ test("zone heating indication respects an explicit idle HVAC action", () => {
   assert.equal(card._getServerValues().isCallingHeat, true);
 });
 
+test("an off zone shows its actual target while retaining the Off indicator", () => {
+  const Zone = cardClass("evohome-zone-card");
+  const card = new Zone();
+  card._config = { entity: "climate.living", min: null, demandEntity: null, icon: "mdi:radiator" };
+  card._hass = { states: {
+    "climate.living": { state: "heat", attributes: {
+      temperature: 10, current_temperature: 15, min_temp: 5, max_temp: 35, preset_mode: "permanent",
+    } },
+    "sensor.setting": { state: "10", attributes: { evohome_plus_setting: "off_temperature" } },
+  } };
+  card.shadowRoot = { querySelector: () => null, querySelectorAll: () => [] };
+  card._render();
+  assert.match(card.shadowRoot.innerHTML, /Now 15\.0°C · Target 10\.0°C/);
+  assert.match(card.shadowRoot.innerHTML, /target-pill is-off">OFF/);
+});
+
 test("zone Off uses the shared setting, retaining legacy min and rejecting invalid temperatures", () => {
   const Zone = cardClass("evohome-zone-card");
   const card = new Zone();

@@ -76,10 +76,14 @@ schedule preview reads a schedule from Evohome Plus.
   available even if it is not recognised. It offers timer buttons as well as
   press-and-hold.
 - A zone card can show one or more recognised climate zones, with independent
-  controls and history. Existing single-zone configurations still work. Heat
-  demand may be estimated when no demand entity or HVAC action is available.
+  controls and history. Add zones in the editor and drag them into order, or
+  use the move buttons. Existing single-zone configurations still work. If
+  neither a demand entity nor an HVAC action is available, the card estimates
+  heat demand by comparing the current and target temperatures; this is not a
+  confirmed heating demand.
 - A new schedule card selects all recognised Evohome zones and hot-water
-  entities by default; you can change the selection. It needs the Evohome Plus
+  entities by default; you can change the selection. It shows a compact view of
+  one day and expands to the full weekly editor. It needs the Evohome Plus
   integration to be set up.
 
 Mode and zone card icons can be customised using `icon` in the YAML editor.
@@ -91,12 +95,12 @@ or the first zone if there is no original entity.
 
 With the updated Evohome Plus integration set up through the UI, the Off button
 uses the shared temperature configured under **Settings > Devices & services >
-Evohome Plus > Configure** (default 5°C; adjustable to 10°C). It sets a permanent override and may
-still heat the zone to maintain that temperature. A legacy YAML `min` value
-takes precedence. Without the integration setting, the card uses the zone's
-minimum temperature, as before. If the setting is unavailable or outside a
-zone's limits, Off reports an error instead of sending a command. Update both
-the integration and cards to use the shared setting.
+Evohome Plus > Configure** (default 5°C; adjustable to 10°C). It sets a
+permanent override and may still heat the zone to maintain that temperature.
+A legacy YAML `min` value takes precedence. Without the integration setting,
+the card uses the zone's minimum temperature, as before. If the setting is
+unavailable or outside a zone's limits, Off reports an error instead of sending
+a command. Update both the integration and cards to use the shared setting.
 
 For examples, see the
 [sample dashboard](https://github.com/benwillcox/evohome-plus/blob/master/examples/sample-evohome-views.yaml)

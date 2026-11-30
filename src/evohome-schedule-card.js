@@ -84,6 +84,7 @@ class EvohomeScheduleCard extends HTMLElement {
     this._loading = false;
     this._saving = false;
     this._dirty = false;
+    this._expanded = false;
     this._statusMsg = "";
     this._statusType = "info";
     this._clockTimer = null;
@@ -153,7 +154,7 @@ class EvohomeScheduleCard extends HTMLElement {
   }
 
   getCardSize() {
-    return 7;
+    return this._expanded ? 7 : 2;
   }
 
   _getEntityLabel(item) {
@@ -392,6 +393,8 @@ class EvohomeScheduleCard extends HTMLElement {
     const busy = this._loading || this._saving;
     const nowPct = `${getNowPercent().toFixed(2)}%`;
     const nowLabel = getNowLabel();
+    const selected = this._config.entities.find((item) => item.entity === this._selectedEntity);
+    const compactSegments = this._buildTimelineSegments(DAYS.indexOf(this._selectedDay));
 
     this.shadowRoot.innerHTML = `
       <style>
@@ -407,6 +410,14 @@ class EvohomeScheduleCard extends HTMLElement {
           gap: 8px;
           flex-wrap: wrap;
         }
+        .compact-mode .header { flex-wrap: nowrap; }
+        .compact-mode .title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .compact-mode .live-badge { display: none; }
+        .compact-mode .toolbar, .compact-mode .week-grid, .compact-mode .time-scale,
+        .compact-mode .editor-box, .compact-mode .footer { display: none; }
+        .compact-summary { font-size: 0.85rem; }
+        .compact-label { margin-bottom: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .compact-status { margin-top: 6px; }
         .title {
           font-size: 1.15rem;
           font-weight: 600;
@@ -595,11 +606,25 @@ class EvohomeScheduleCard extends HTMLElement {
         .status.ok { color: #66bb6a; }
       </style>
 
-      <ha-card>
+      <ha-card class="${this._expanded ? "" : "compact-mode"}">
         <div class="header">
           <div class="title">${this._config.title}</div>
           <div class="live-badge" id="live-badge">${this._getLiveSummary(this._selectedEntity)}</div>
+          <button id="btn-expand" aria-expanded="${this._expanded}">${this._expanded ? "Collapse" : "Expand"}</button>
         </div>
+
+        ${!this._expanded ? `
+          <div class="compact-summary">
+            <div class="compact-label">${selected ? this._getEntityLabel(selected) : ""} · ${this._selectedDay}${this._dirty ? " · Unsaved changes" : ""}</div>
+            ${this._schedule ? `<div class="bar-track">
+              ${compactSegments.map((segment) => `
+                <div class="bar-seg" style="width:${segment.widthPct}%; background:${segment.color}; color:${segment.textColor};" title="${segment.label}">
+                  ${segment.widthPct >= 9 ? segment.label : ""}
+                </div>`).join("")}
+            </div>` : `<div class="compact-status" role="status">${this._statusMsg || "No schedule loaded."}</div>`}
+            ${this._schedule && this._statusType === "error" ? `<div class="compact-status status error" role="status">${this._statusMsg}</div>` : ""}
+          </div>
+        ` : ""}
 
         <div class="toolbar">
           <select id="zone-select" ${busy ? "disabled" : ""}>
@@ -693,6 +718,10 @@ class EvohomeScheduleCard extends HTMLElement {
   _attachListeners() {
     const root = this.shadowRoot;
 
+    root.querySelector("#btn-expand")?.addEventListener("click", () => {
+      this._expanded = !this._expanded;
+      this._render();
+    });
     root.querySelector("#zone-select")?.addEventListener("change", (e) => {
       if (this._dirty && !confirm("Discard unsaved schedule edits for this zone?")) {
         e.target.value = this._selectedEntity;

@@ -89,21 +89,19 @@ class EvohomePlusCardEditor extends HTMLElement {
     this._field(label, select);
   }
 
-  _scheduleEntities(zone = false) {
-    const configured = Array.isArray(this._config.entities)
-      ? this._config.entities
-      : zone && this._config.entity ? [this._config.entity] : [];
+  _scheduleEntities() {
+    const configured = Array.isArray(this._config.entities) ? this._config.entities : [];
     const selected = new Map(configured.map((item) => [
       typeof item === "string" ? item : item.entity, item,
     ]));
-    const recognised = (id) => this._isScheduleEntity(id) && (!zone || id.startsWith("climate."));
+    const recognised = (id) => this._isScheduleEntity(id);
     const ids = new Set([
       ...selected.keys(),
       ...Object.keys(this._hass?.states || {}).filter(recognised),
     ]);
     const fieldset = document.createElement("fieldset");
     const legend = document.createElement("legend");
-    legend.textContent = zone ? "Zones" : "Schedule entities";
+    legend.textContent = "Schedule entities";
     fieldset.append(legend);
     for (const id of [...ids].sort()) {
       if (!id) continue;
@@ -117,9 +115,7 @@ class EvohomePlusCardEditor extends HTMLElement {
       text.textContent = friendly ? `${friendly} (${id})` : id;
       if (!recognised(id)) text.textContent += " (not recognised; uncheck to remove)";
       input.addEventListener("change", () => {
-        const values = Array.isArray(this._config.entities)
-          ? this._config.entities
-          : zone && this._config.entity ? [this._config.entity] : [];
+        const values = Array.isArray(this._config.entities) ? this._config.entities : [];
         const remaining = values.filter((item) => (typeof item === "string" ? item : item.entity) !== id);
         this._change("entities", input.checked ? [...remaining, id] : remaining);
         if (!input.checked && !recognised(id)) this._render();
@@ -127,6 +123,121 @@ class EvohomePlusCardEditor extends HTMLElement {
       label.append(input, text);
       fieldset.append(label);
     }
+    this.shadowRoot.append(fieldset);
+  }
+
+  _zoneEntities() {
+    const values = Array.isArray(this._config.entities)
+      ? this._config.entities
+      : this._config.entity ? [this._config.entity] : [];
+    const entityId = (item) => typeof item === "string" ? item : item.entity;
+    const recognised = (id) => id.startsWith("climate.") && this._isScheduleEntity(id);
+    const fieldset = document.createElement("fieldset");
+    const legend = document.createElement("legend");
+    legend.textContent = "Zones";
+    fieldset.append(legend);
+
+    const list = document.createElement("div");
+    list.className = "zone-list";
+    const move = (from, to) => {
+      if (from === to || to < 0 || to >= values.length) return;
+      const reordered = [...values];
+      reordered.splice(to, 0, reordered.splice(from, 1)[0]);
+      this._change("entities", reordered);
+      this._render();
+    };
+    values.forEach((item, index) => {
+      const id = entityId(item);
+      const friendly = this._hass?.states?.[id]?.attributes?.friendly_name;
+      const name = friendly ? `${friendly} (${id})` : id;
+      const row = document.createElement("div");
+      row.className = "zone-row";
+      const handle = document.createElement("button");
+      handle.type = "button";
+      handle.className = "drag-handle";
+      handle.textContent = "≡";
+      handle.setAttribute("aria-label", `Drag to reorder ${name}`);
+      handle.title = "Drag to reorder";
+      let startY;
+      handle.addEventListener("pointerdown", (event) => {
+        if (event.button !== 0) return;
+        startY = event.clientY;
+        handle.setPointerCapture(event.pointerId);
+        row.classList.add("dragging");
+      });
+      handle.addEventListener("pointermove", (event) => {
+        if (startY != null) row.style.transform = `translateY(${event.clientY - startY}px)`;
+      });
+      handle.addEventListener("pointerup", (event) => {
+        row.classList.remove("dragging");
+        row.style.transform = "";
+        const moved = startY != null && Math.abs(event.clientY - startY) >= 4;
+        startY = null;
+        if (!moved) return;
+        const rows = [...list.children];
+        let target = rows.filter((entry) => {
+          const rect = entry.getBoundingClientRect();
+          return event.clientY > rect.top + rect.height / 2;
+        }).length;
+        if (target > index) target--;
+        move(index, Math.min(target, values.length - 1));
+      });
+      handle.addEventListener("pointercancel", () => {
+        startY = null;
+        row.classList.remove("dragging");
+        row.style.transform = "";
+      });
+      const text = document.createElement("span");
+      text.className = "zone-name";
+      text.textContent = recognised(id) ? name : `${name} (not recognised)`;
+      const up = document.createElement("button");
+      up.type = "button";
+      up.textContent = "↑";
+      up.disabled = index === 0;
+      up.setAttribute("aria-label", `Move ${name} up`);
+      up.addEventListener("click", () => move(index, index - 1));
+      const down = document.createElement("button");
+      down.type = "button";
+      down.textContent = "↓";
+      down.disabled = index === values.length - 1;
+      down.setAttribute("aria-label", `Move ${name} down`);
+      down.addEventListener("click", () => move(index, index + 1));
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.textContent = "×";
+      remove.setAttribute("aria-label", `Remove ${name}`);
+      remove.addEventListener("click", () => {
+        this._change("entities", values.filter((_, i) => i !== index));
+        this._render();
+      });
+      row.append(handle, text, up, down, remove);
+      list.append(row);
+    });
+    fieldset.append(list);
+
+    const selected = new Set(values.map(entityId));
+    const ids = Object.keys(this._hass?.states || {})
+      .filter((id) => recognised(id) && !selected.has(id))
+      .sort();
+    const select = document.createElement("select");
+    const placeholder = document.createElement("option");
+    placeholder.value = "";
+    placeholder.textContent = "Add a zone";
+    select.append(placeholder);
+    for (const id of ids) {
+      const option = document.createElement("option");
+      option.value = id;
+      const friendly = this._hass.states[id].attributes?.friendly_name;
+      option.textContent = friendly ? `${friendly} (${id})` : id;
+      select.append(option);
+    }
+    select.setAttribute("aria-label", "Add a zone");
+    select.addEventListener("change", () => {
+      if (!select.value) return;
+      this._change("entities", [...values, select.value]);
+      this._render();
+    });
+    fieldset.append(select);
     this.shadowRoot.append(fieldset);
   }
 
@@ -141,6 +252,13 @@ class EvohomePlusCardEditor extends HTMLElement {
       fieldset { border: 1px solid var(--divider-color); }
       .checkbox { flex-direction: row; align-items: center; }
       .checkbox input { width: auto; }
+      .zone-list { display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px; }
+      .zone-row { display: flex; align-items: center; gap: 4px; }
+      .zone-row.dragging { position: relative; z-index: 1; background: var(--secondary-background-color); }
+      .zone-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+      .zone-row button { padding: 6px; border: 0; border-radius: 4px; background: transparent; color: var(--primary-text-color); cursor: pointer; }
+      .zone-row button:disabled { opacity: 0.3; cursor: default; }
+      .drag-handle { cursor: grab !important; touch-action: none; }
     `;
     this.shadowRoot.append(style);
 
@@ -148,7 +266,7 @@ class EvohomePlusCardEditor extends HTMLElement {
       this._textField("title", "Title");
       this._scheduleEntities();
     } else if (this.cardType === "zone") {
-      this._scheduleEntities(true);
+      this._zoneEntities();
       this._textField("name", "Display name");
     } else {
       this._entitySelect("entity", "System or hot water entity",
@@ -1553,9 +1671,7 @@ class EvohomeZoneCard extends HTMLElement {
 
     const curText =
       server.currentTemp != null ? `${Number(server.currentTemp).toFixed(1)}°C` : "--°C";
-    const tgtText = isZoneOff
-      ? "Off"
-      : targetTemp != null
+    const tgtText = targetTemp != null
       ? `${Number(targetTemp).toFixed(1)}°C`
       : "--°C";
     const pillText = isZoneOff ? "OFF" : tgtText;
@@ -1567,6 +1683,10 @@ class EvohomeZoneCard extends HTMLElement {
 
     this.shadowRoot.innerHTML = `
       <style>
+        :host {
+          display: block;
+          container-type: inline-size;
+        }
         ha-card {
           padding: 10px 12px;
           display: flex;
@@ -1848,6 +1968,17 @@ class EvohomeZoneCard extends HTMLElement {
           color: #ef5350;
           font-weight: 600;
         }
+        @container (max-width: 350px) {
+          .top-row { flex-wrap: wrap; }
+          .zone-info { flex-basis: 100%; }
+          .controls { margin-left: auto; }
+        }
+        @container (max-width: 220px) {
+          ha-card { padding: 8px; }
+          .zone-info { gap: 6px; }
+          .badge-wrap, .badge { width: 24px; height: 24px; }
+          .temps { font-size: 0.7rem; }
+        }
       </style>
       <ha-card>
         <div class="top-row">
@@ -2084,6 +2215,7 @@ class EvohomeScheduleCard extends HTMLElement {
     this._loading = false;
     this._saving = false;
     this._dirty = false;
+    this._expanded = false;
     this._statusMsg = "";
     this._statusType = "info";
     this._clockTimer = null;
@@ -2153,7 +2285,7 @@ class EvohomeScheduleCard extends HTMLElement {
   }
 
   getCardSize() {
-    return 7;
+    return this._expanded ? 7 : 2;
   }
 
   _getEntityLabel(item) {
@@ -2392,6 +2524,8 @@ class EvohomeScheduleCard extends HTMLElement {
     const busy = this._loading || this._saving;
     const nowPct = `${getNowPercent().toFixed(2)}%`;
     const nowLabel = getNowLabel();
+    const selected = this._config.entities.find((item) => item.entity === this._selectedEntity);
+    const compactSegments = this._buildTimelineSegments(DAYS.indexOf(this._selectedDay));
 
     this.shadowRoot.innerHTML = `
       <style>
@@ -2407,6 +2541,14 @@ class EvohomeScheduleCard extends HTMLElement {
           gap: 8px;
           flex-wrap: wrap;
         }
+        .compact-mode .header { flex-wrap: nowrap; }
+        .compact-mode .title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .compact-mode .live-badge { display: none; }
+        .compact-mode .toolbar, .compact-mode .week-grid, .compact-mode .time-scale,
+        .compact-mode .editor-box, .compact-mode .footer { display: none; }
+        .compact-summary { font-size: 0.85rem; }
+        .compact-label { margin-bottom: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .compact-status { margin-top: 6px; }
         .title {
           font-size: 1.15rem;
           font-weight: 600;
@@ -2595,11 +2737,25 @@ class EvohomeScheduleCard extends HTMLElement {
         .status.ok { color: #66bb6a; }
       </style>
 
-      <ha-card>
+      <ha-card class="${this._expanded ? "" : "compact-mode"}">
         <div class="header">
           <div class="title">${this._config.title}</div>
           <div class="live-badge" id="live-badge">${this._getLiveSummary(this._selectedEntity)}</div>
+          <button id="btn-expand" aria-expanded="${this._expanded}">${this._expanded ? "Collapse" : "Expand"}</button>
         </div>
+
+        ${!this._expanded ? `
+          <div class="compact-summary">
+            <div class="compact-label">${selected ? this._getEntityLabel(selected) : ""} · ${this._selectedDay}${this._dirty ? " · Unsaved changes" : ""}</div>
+            ${this._schedule ? `<div class="bar-track">
+              ${compactSegments.map((segment) => `
+                <div class="bar-seg" style="width:${segment.widthPct}%; background:${segment.color}; color:${segment.textColor};" title="${segment.label}">
+                  ${segment.widthPct >= 9 ? segment.label : ""}
+                </div>`).join("")}
+            </div>` : `<div class="compact-status" role="status">${this._statusMsg || "No schedule loaded."}</div>`}
+            ${this._schedule && this._statusType === "error" ? `<div class="compact-status status error" role="status">${this._statusMsg}</div>` : ""}
+          </div>
+        ` : ""}
 
         <div class="toolbar">
           <select id="zone-select" ${busy ? "disabled" : ""}>
@@ -2693,6 +2849,10 @@ class EvohomeScheduleCard extends HTMLElement {
   _attachListeners() {
     const root = this.shadowRoot;
 
+    root.querySelector("#btn-expand")?.addEventListener("click", () => {
+      this._expanded = !this._expanded;
+      this._render();
+    });
     root.querySelector("#zone-select")?.addEventListener("change", (e) => {
       if (this._dirty && !confirm("Discard unsaved schedule edits for this zone?")) {
         e.target.value = this._selectedEntity;
