@@ -2221,6 +2221,66 @@ class EvohomeScheduleCard extends HTMLElement {
     this._statusType = "info";
     this._clockTimer = null;
     this._fetchGeneration = 0;
+    this._viewMode = "zone";
+    this._editorOpen = false;
+    this._others = {};
+    this._othersGeneration = 0;
+  }
+
+  _renderBar(days, isDhw, dayIndex, nowPct, nowLabel) {
+    return `<div class="bar-track">
+      ${this._buildTimelineSegments(dayIndex, days, isDhw)
+        .map((s) => `
+      <div class="bar-seg" style="width:${s.widthPct}%; background:${s.color}; color:${s.textColor};" title="${s.label}">
+        ${s.widthPct >= 9 ? s.label : ""}
+      </div>`)
+        .join("")}
+      <div class="now-marker" style="left:${nowPct};" title="Now (${nowLabel})"></div>
+    </div>`;
+  }
+
+  _renderBars(nowPct, nowLabel) {
+    if (this._viewMode === "day") {
+      const dayIndex = DAYS.indexOf(this._selectedDay);
+      return `
+        <div class="day-picker">
+          ${DAYS.map((day, idx) => `<button class="day-chip ${day === this._selectedDay ? "active" : ""}" data-pick-day="${day}" aria-pressed="${day === this._selectedDay}">${SHORT_DAYS[idx]}</button>`).join("")}
+        </div>
+        <div class="week-grid">
+          ${this._config.entities.map((item) => {
+            const sched = this._entitySchedule(item.entity);
+            const selected = item.entity === this._selectedEntity;
+            const bar = !sched
+              ? `<div class="bar-track bar-note">Loading...</div>`
+              : sched.error
+                ? `<div class="bar-track bar-note" title="${sched.error}">Unavailable</div>`
+                : this._renderBar(sched.days, sched.isDhw, dayIndex, nowPct, nowLabel);
+            return `
+              <div class="day-row zone-row ${selected ? "selected" : ""}" data-entity="${item.entity}" role="button" tabindex="0" aria-label="Select ${this._getEntityLabel(item)}" aria-pressed="${selected}">
+                <div class="day-label">${this._getEntityLabel(item)}</div>
+                ${bar}
+              </div>`;
+          }).join("")}
+        </div>`;
+    }
+    return `
+      <div class="week-grid">
+        ${DAYS.map((day, idx) => `
+          <div class="day-row ${day === this._selectedDay ? "selected" : ""}" data-day="${day}" role="button" tabindex="0" aria-label="Edit ${day}" aria-pressed="${day === this._selectedDay}">
+            <div class="day-label">${SHORT_DAYS[idx]}</div>
+            ${this._renderBar(this._schedule, this._isDhw, idx, nowPct, nowLabel)}
+          </div>`).join("")}
+      </div>`;
+  }
+
+  _selectEntity(entity) {
+    if (entity === this._selectedEntity) return true;
+    if (this._dirty && !confirm("Discard unsaved schedule edits for this zone?")) return false;
+    this._selectedEntity = entity;
+    this._schedule = null;
+    this._dirty = false;
+    this._fetchSchedule();
+    return true;
   }
 
   connectedCallback() {
@@ -2356,6 +2416,7 @@ class EvohomeScheduleCard extends HTMLElement {
       if (generation === this._fetchGeneration && entity === this._selectedEntity) {
         this._loading = false;
         this._render();
+        if (this._viewMode === "day") this._fetchOthers();
       }
     }
   }
@@ -2482,14 +2543,47 @@ class EvohomeScheduleCard extends HTMLElement {
     this._render();
   }
 
-  _buildTimelineSegments(dayIndex) {
+  _entitySchedule(entity) {
+    if (entity === this._selectedEntity) return { days: this._schedule, isDhw: this._isDhw };
+    return this._others[entity] || null;
+  }
+
+  async _fetchOthers() {
+    if (!this._hass || !this._config) return;
+    const generation = ++this._othersGeneration;
+    const pending = this._config.entities
+      .map((item) => item.entity)
+      .filter((entity) => entity !== this._selectedEntity && !this._others[entity]);
+    if (!pending.length) return;
+    await Promise.all(pending.map(async (entity) => {
+      let result;
+      try {
+        const res = await this._hass.callWS({
+          type: "call_service",
+          domain: "evohome_plus",
+          service: "get_schedule",
+          service_data: { entity_id: entity },
+          return_response: true,
+        });
+        const data = res?.response;
+        scheduleSignature(data?.days, Boolean(data?.is_dhw));
+        result = { days: data.days, isDhw: Boolean(data.is_dhw) };
+      } catch (err) {
+        result = { error: err.message || String(err) };
+      }
+      if (generation === this._othersGeneration) this._others[entity] = result;
+    }));
+    if (generation === this._othersGeneration) this._render();
+  }
+
+  _buildTimelineSegments(dayIndex, days = this._schedule, isDhw = this._isDhw) {
     const dayName = DAYS[dayIndex];
-    const slots = this._schedule?.[dayName] || [];
+    const slots = days?.[dayName] || [];
     if (!slots.length) return [];
 
     const prevDayName = DAYS[(dayIndex + 6) % 7];
-    const prevSlots = this._schedule?.[prevDayName] || slots;
-    const carryVal = this._isDhw
+    const prevSlots = days?.[prevDayName] || slots;
+    const carryVal = isDhw
       ? (prevSlots[prevSlots.length - 1]?.state || "Off")
       : (prevSlots[prevSlots.length - 1]?.temp ?? 15.0);
 
@@ -2500,7 +2594,7 @@ class EvohomeScheduleCard extends HTMLElement {
     slots.forEach((s) => {
       points.push({
         min: timeToMinutes(s.time),
-        val: this._isDhw ? s.state : s.temp,
+        val: isDhw ? s.state : s.temp,
         time: s.time,
       });
     });
@@ -2511,9 +2605,9 @@ class EvohomeScheduleCard extends HTMLElement {
       return {
         widthPct,
         val: pt.val,
-        color: tempToColor(pt.val, this._isDhw),
-        textColor: tempToTextColor(pt.val, this._isDhw),
-        label: this._isDhw ? pt.val : `${pt.val}°`,
+        color: tempToColor(pt.val, isDhw),
+        textColor: tempToTextColor(pt.val, isDhw),
+        label: isDhw ? pt.val : `${pt.val}°`,
       };
     });
   }
@@ -2595,6 +2689,9 @@ class EvohomeScheduleCard extends HTMLElement {
           color: #fff;
           border: none;
         }
+        :host {
+          --label-w: ${this._viewMode === "day" ? "96px" : "46px"};
+        }
         .week-grid {
           display: flex;
           flex-direction: column;
@@ -2603,7 +2700,7 @@ class EvohomeScheduleCard extends HTMLElement {
         }
         .day-row {
           display: grid;
-          grid-template-columns: 46px 1fr;
+          grid-template-columns: var(--label-w) 1fr;
           align-items: center;
           gap: 8px;
           padding: 3px 6px;
@@ -2664,11 +2761,41 @@ class EvohomeScheduleCard extends HTMLElement {
         .time-scale {
           display: flex;
           justify-content: space-between;
-          padding-left: 54px;
+          padding-left: calc(var(--label-w) + 14px);
           font-size: 0.7rem;
           opacity: 0.65;
           margin-top: -2px;
           margin-bottom: 10px;
+        }
+        .day-label {
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+        }
+        .bar-note {
+          align-items: center;
+          justify-content: center;
+          font-size: 0.7rem;
+          opacity: 0.7;
+        }
+        .day-picker, .view-toggle {
+          display: flex;
+          gap: 6px;
+          margin-bottom: 10px;
+          flex-wrap: wrap;
+        }
+        .day-chip { padding: 5px 9px; }
+        button.active {
+          background: var(--primary-color, #03a9f4);
+          color: #fff;
+          border: none;
+        }
+        .editor-toggle {
+          flex: 1;
+          text-align: left;
+          background: transparent;
+          border: none;
+          padding: 4px 0;
         }
         .editor-box {
           background: var(--secondary-background-color);
@@ -2747,41 +2874,28 @@ class EvohomeScheduleCard extends HTMLElement {
           </select>
           <button id="btn-reload" ${busy ? "disabled" : ""}>↻ Reload</button>
         </div>
+        <div class="toolbar view-toggle" role="group" aria-label="Schedule view">
+          <button id="view-zone" class="${this._viewMode === "zone" ? "active" : ""}" aria-pressed="${this._viewMode === "zone"}">Week by zone</button>
+          <button id="view-day" class="${this._viewMode === "day" ? "active" : ""}" aria-pressed="${this._viewMode === "day"}">Day across zones</button>
+        </div>
 
         ${
           this._schedule
             ? `
-          <div class="week-grid">
-            ${DAYS.map((day, idx) => {
-              const segs = this._buildTimelineSegments(idx);
-              return `
-                <div class="day-row ${day === this._selectedDay ? "selected" : ""}" data-day="${day}" role="button" tabindex="0" aria-label="Edit ${day}" aria-pressed="${day === this._selectedDay}">
-                  <div class="day-label">${SHORT_DAYS[idx]}</div>
-                  <div class="bar-track">
-                    ${segs
-                      .map(
-                        (s) => `
-                      <div class="bar-seg" style="width:${s.widthPct}%; background:${s.color}; color:${s.textColor};" title="${s.label}">
-                        ${s.widthPct >= 9 ? s.label : ""}
-                      </div>`
-                      )
-                      .join("")}
-                    <div class="now-marker" style="left:${nowPct};" title="Now (${nowLabel})"></div>
-                  </div>
-                </div>`;
-            }).join("")}
-          </div>
+          ${this._renderBars(nowPct, nowLabel)}
           <div class="time-scale">
             <span>00:00</span><span>06:00</span><span>12:00</span><span>18:00</span><span>24:00</span>
           </div>
 
           <div class="editor-box">
             <div class="editor-header">
-              <strong>Editing: ${this._selectedDay} (${daySlots.length}/6 switchpoints)</strong>
-              <button id="btn-add-slot" ${daySlots.length >= 6 || busy ? "disabled" : ""}>+ Add Switchpoint</button>
+              <button id="btn-toggle-editor" class="editor-toggle" aria-expanded="${this._editorOpen}">
+                ${this._editorOpen ? "▾" : "▸"} Edit setpoints: ${this._getEntityLabel(this._config.entities.find((i) => i.entity === this._selectedEntity) || { entity: this._selectedEntity })} · ${this._selectedDay} (${daySlots.length}/6)
+              </button>
+              ${this._editorOpen ? `<button id="btn-add-slot" ${daySlots.length >= 6 || busy ? "disabled" : ""}>+ Add Switchpoint</button>` : ""}
             </div>
 
-            <div class="slots-list">
+            ${this._editorOpen ? `<div class="slots-list">
               ${daySlots
                 .map(
                   (slot, i) => `
@@ -2805,7 +2919,7 @@ class EvohomeScheduleCard extends HTMLElement {
               <button id="copy-weekdays" ${busy ? "disabled" : ""}>Copy to Mon–Fri</button>
               <button id="copy-weekend" ${busy ? "disabled" : ""}>Copy to Sat–Sun</button>
               <button id="copy-all" ${busy ? "disabled" : ""}>Copy to All 7 Days</button>
-            </div>
+            </div>` : ""}
           </div>
         `
             : `<div style="padding:16px 0; opacity:0.75;">${this._loading ? "Loading controller schedule..." : "No schedule loaded."}</div>`
@@ -2827,18 +2941,44 @@ class EvohomeScheduleCard extends HTMLElement {
     const root = this.shadowRoot;
 
     root.querySelector("#zone-select")?.addEventListener("change", (e) => {
-      if (this._dirty && !confirm("Discard unsaved schedule edits for this zone?")) {
-        e.target.value = this._selectedEntity;
-        return;
-      }
-      this._selectedEntity = e.target.value;
-      this._schedule = null;
-      this._dirty = false;
-      this._fetchSchedule();
+      if (!this._selectEntity(e.target.value)) e.target.value = this._selectedEntity;
+    });
+
+    root.querySelector("#view-zone")?.addEventListener("click", () => {
+      this._viewMode = "zone";
+      this._render();
+    });
+    root.querySelector("#view-day")?.addEventListener("click", () => {
+      this._viewMode = "day";
+      this._render();
+      this._fetchOthers();
+    });
+    root.querySelector("#btn-toggle-editor")?.addEventListener("click", () => {
+      this._editorOpen = !this._editorOpen;
+      this._render();
+    });
+    root.querySelectorAll("[data-pick-day]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        this._selectedDay = btn.dataset.pickDay;
+        this._render();
+      });
+    });
+    root.querySelectorAll(".zone-row").forEach((row) => {
+      const select = () => {
+        if (this._selectEntity(row.dataset.entity)) this._render();
+      };
+      row.addEventListener("click", select);
+      row.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          select();
+        }
+      });
     });
 
     root.querySelector("#btn-reload")?.addEventListener("click", () => {
       if (!this._dirty || confirm("Discard unsaved schedule edits and reload?")) {
+        this._others = {};
         this._fetchSchedule();
       }
     });

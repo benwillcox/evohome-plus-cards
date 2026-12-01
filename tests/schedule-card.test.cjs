@@ -23,7 +23,7 @@ function createCard() {
   return card;
 }
 
-test("schedule displays the complete weekly editor without a collapse control", () => {
+test("schedule shows week bars with a collapsed setpoint editor by default", () => {
   const card = createCard();
   card._render = Object.getPrototypeOf(card)._render;
   card.shadowRoot = {
@@ -35,8 +35,30 @@ test("schedule displays the complete weekly editor without a collapse control", 
   card._render();
   assert.equal((card.shadowRoot.innerHTML.match(/data-day="/g) || []).length, 7);
   assert.match(card.shadowRoot.innerHTML, /id="btn-save"/);
-  assert.doesNotMatch(card.shadowRoot.innerHTML, /id="btn-expand"|compact-mode/);
-  assert.equal(card.getCardSize(), 7);
+  assert.match(card.shadowRoot.innerHTML, /id="btn-toggle-editor"/);
+  assert.doesNotMatch(card.shadowRoot.innerHTML, /id="btn-add-slot"|class="slot-time"/);
+  card._editorOpen = true;
+  card._render();
+  assert.match(card.shadowRoot.innerHTML, /id="btn-add-slot"/);
+});
+
+test("day view shows one bar per zone for the selected day", () => {
+  const card = createCard();
+  card._render = Object.getPrototypeOf(card)._render;
+  card.shadowRoot = {
+    querySelector: () => null,
+    querySelectorAll: () => [],
+  };
+  card._config = { title: "Schedule", entities: [{ entity: "climate.living" }, { entity: "climate.other" }] };
+  card._schedule = schedule();
+  card._others = { "climate.other": { days: schedule(), isDhw: false } };
+  card._viewMode = "day";
+  card._selectedDay = "Wednesday";
+  card._render();
+  const html = card.shadowRoot.innerHTML;
+  assert.equal((html.match(/data-entity="/g) || []).length, 2);
+  assert.equal((html.match(/class="bar-track"/g) || []).length, 2);
+  assert.doesNotMatch(html, /data-day="/);
 });
 
 test("schedule card writes and verifies the returned schedule", async () => {
