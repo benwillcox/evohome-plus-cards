@@ -42,6 +42,20 @@ test("schedule shows week bars with a collapsed setpoint editor by default", () 
   assert.match(card.shadowRoot.innerHTML, /id="btn-add-slot"/);
 });
 
+test("selecting a zone in day view keeps cached bars instead of blanking", () => {
+  const card = createCard();
+  card._config = { entities: [{ entity: "climate.living" }, { entity: "climate.other" }] };
+  card._others = { "climate.other": { days: schedule(), isDhw: false } };
+  card._fetchSchedule = () => {};
+  assert.equal(card._selectEntity("climate.other"), true);
+  assert.ok(card._schedule.Monday);
+  assert.deepEqual(card._entitySchedule("climate.other").days, card._schedule);
+  card._selectedEntity = "climate.third";
+  card._schedule = null;
+  assert.equal(card._entitySchedule("climate.third"), null);
+});
+
+
 test("day view shows one bar per zone for the selected day", () => {
   const card = createCard();
   card._render = Object.getPrototypeOf(card)._render;

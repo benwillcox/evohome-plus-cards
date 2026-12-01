@@ -144,7 +144,9 @@ class EvohomeScheduleCard extends HTMLElement {
     if (entity === this._selectedEntity) return true;
     if (this._dirty && !confirm("Discard unsaved schedule edits for this zone?")) return false;
     this._selectedEntity = entity;
-    this._schedule = null;
+    const cached = this._others[entity];
+    this._schedule = cached?.days ? JSON.parse(JSON.stringify(cached.days)) : null;
+    this._isDhw = cached?.days ? cached.isDhw : false;
     this._dirty = false;
     this._fetchSchedule();
     return true;
@@ -272,6 +274,7 @@ class EvohomeScheduleCard extends HTMLElement {
       if (generation !== this._fetchGeneration || entity !== this._selectedEntity) return;
       this._schedule = JSON.parse(JSON.stringify(data.days));
       this._isDhw = Boolean(data.is_dhw);
+      this._others[entity] = { days: JSON.parse(JSON.stringify(data.days)), isDhw: this._isDhw };
       this._dirty = false;
       this._statusMsg = "Loaded live schedule from Evohome controller.";
       this._statusType = "ok";
@@ -353,6 +356,7 @@ class EvohomeScheduleCard extends HTMLElement {
       }
       if (entity !== this._selectedEntity) return;
       this._schedule = JSON.parse(JSON.stringify(res.response.days));
+      this._others[entity] = { days: JSON.parse(JSON.stringify(res.response.days)), isDhw };
       this._dirty = false;
       this._statusMsg = "Saved and verified with Evohome.";
       this._statusType = "ok";
@@ -411,7 +415,7 @@ class EvohomeScheduleCard extends HTMLElement {
   }
 
   _entitySchedule(entity) {
-    if (entity === this._selectedEntity) return { days: this._schedule, isDhw: this._isDhw };
+    if (entity === this._selectedEntity && this._schedule) return { days: this._schedule, isDhw: this._isDhw };
     return this._others[entity] || null;
   }
 
@@ -852,7 +856,7 @@ class EvohomeScheduleCard extends HTMLElement {
     root.querySelector("#btn-save")?.addEventListener("click", () => this._saveSchedule());
     root.querySelector("#btn-add-slot")?.addEventListener("click", () => this._addSlot());
 
-    root.querySelectorAll(".day-row").forEach((row) => {
+    root.querySelectorAll(".day-row[data-day]").forEach((row) => {
       const selectDay = () => {
         this._selectedDay = row.dataset.day;
         this._render();
