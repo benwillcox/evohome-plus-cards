@@ -602,6 +602,7 @@ class EvohomeZoneCard extends HTMLElement {
         }
         .top-row {
           display: flex;
+          flex-wrap: wrap;
           align-items: center;
           justify-content: space-between;
           gap: 8px;
@@ -610,7 +611,7 @@ class EvohomeZoneCard extends HTMLElement {
           display: flex;
           align-items: center;
           gap: 9px;
-          min-width: 0;
+          min-width: min-content;
           flex: 1;
           cursor: pointer;
         }
@@ -649,13 +650,16 @@ class EvohomeZoneCard extends HTMLElement {
           box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
         }
         .title-block {
-          min-width: 0;
+          min-width: min-content;
           flex: 1;
         }
         .title-row {
           display: flex;
           align-items: center;
           gap: 5px;
+          /* Let the name truncate without forcing the controls onto another row. */
+          width: 0;
+          min-width: 100%;
         }
         .title {
           font-size: 0.92rem;
@@ -680,6 +684,7 @@ class EvohomeZoneCard extends HTMLElement {
           align-items: center;
           gap: 5px;
           flex-shrink: 0;
+          margin-left: auto;
         }
         .step-btn {
           width: 28px;
@@ -873,11 +878,6 @@ class EvohomeZoneCard extends HTMLElement {
           font-size: 0.72rem;
           color: #ef5350;
           font-weight: 600;
-        }
-        @container (max-width: 350px) {
-          .top-row { flex-wrap: wrap; }
-          .zone-info { flex-basis: 100%; }
-          .controls { margin-left: auto; }
         }
         @container (max-width: 220px) {
           ha-card { padding: 8px; }
