@@ -2007,7 +2007,7 @@ class EvohomeZoneCard extends HTMLElement {
                     : ""
                 }
               </div>
-              <div class="temps">Now ${curText} · Target ${tgtText}</div>
+              <div class="temps" role="img" aria-label="Current ${curText}, target ${tgtText}">${curText} → ${tgtText}</div>
             </div>
           </div>
           <div class="controls">

@@ -73,8 +73,29 @@ test("an off zone shows its actual target while retaining the Off indicator", ()
   } };
   card.shadowRoot = { querySelector: () => null, querySelectorAll: () => [] };
   card._render();
-  assert.match(card.shadowRoot.innerHTML, /Now 15\.0°C · Target 10\.0°C/);
+  assert.match(card.shadowRoot.innerHTML, /aria-label="Current 15\.0°C, target 10\.0°C">15\.0°C → 10\.0°C/);
   assert.match(card.shadowRoot.innerHTML, /target-pill is-off">OFF/);
+});
+
+test("zone temperatures use an arrow for current and optimistic target values", () => {
+  const Zone = cardClass("evohome-zone-card");
+  const card = new Zone();
+  card._config = { entity: "climate.living", min: null, demandEntity: null, icon: "mdi:radiator" };
+  const zone = { state: "heat", attributes: { current_temperature: 19, temperature: 20 } };
+  card._hass = { states: { "climate.living": zone } };
+  card.shadowRoot = { querySelector: () => null, querySelectorAll: () => [] };
+  card._render();
+  assert.match(card.shadowRoot.innerHTML, /aria-label="Current 19\.0°C, target 20\.0°C">19\.0°C → 20\.0°C/);
+
+  card._optimistic = { targetTemp: 21 };
+  card._render();
+  assert.match(card.shadowRoot.innerHTML, /aria-label="Current 19\.0°C, target 21\.0°C">19\.0°C → 21\.0°C/);
+
+  card._optimistic = null;
+  zone.attributes.current_temperature = null;
+  zone.attributes.temperature = null;
+  card._render();
+  assert.match(card.shadowRoot.innerHTML, /aria-label="Current --°C, target --°C">--°C → --°C/);
 });
 
 test("clear remains available until Home Assistant reports the override is cleared", () => {
