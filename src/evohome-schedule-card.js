@@ -88,7 +88,7 @@ class EvohomeScheduleCard extends HTMLElement {
     this._statusType = "info";
     this._clockTimer = null;
     this._fetchGeneration = 0;
-    this._viewMode = "zone";
+    this._viewMode = "day";
     this._editorOpen = false;
     this._others = {};
     this._othersGeneration = 0;
@@ -209,8 +209,6 @@ class EvohomeScheduleCard extends HTMLElement {
       this._fetchSchedule();
     } else if (wasAvailable !== this._entityAvailable()) {
       this._render();
-    } else {
-      this._updateLiveBadges();
     }
   }
 
@@ -224,32 +222,9 @@ class EvohomeScheduleCard extends HTMLElement {
     return st?.attributes?.friendly_name || item.entity;
   }
 
-  _getLiveSummary(entityId) {
-    const st = this._hass?.states?.[entityId];
-    if (!st) return "Entity not found";
-    if (["unavailable", "unknown"].includes(st.state)) return "Entity unavailable";
-    if (entityId.startsWith("water_heater.")) {
-      const cur = st.attributes?.current_temperature;
-      return `${st.state}${cur != null ? ` (${cur}°C)` : ""}`;
-    }
-    const cur = st.attributes?.current_temperature;
-    const tgt = st.attributes?.temperature;
-    if (cur != null && tgt != null) return `${cur}°C → ${tgt}°C`;
-    if (cur != null) return `${cur}°C`;
-    return st.state;
-  }
-
   _entityAvailable() {
     const state = this._hass?.states?.[this._selectedEntity];
     return Boolean(state && !["unavailable", "unknown"].includes(state.state));
-  }
-
-  _updateLiveBadges() {
-    if (!this.shadowRoot || !this._hass) return;
-    const badge = this.shadowRoot.querySelector("#live-badge");
-    if (badge && this._selectedEntity) {
-      badge.textContent = this._getLiveSummary(this._selectedEntity);
-    }
   }
 
   async _fetchSchedule() {
@@ -498,23 +473,11 @@ class EvohomeScheduleCard extends HTMLElement {
           color: var(--primary-text-color);
         }
         .header {
-          display: flex;
-          justify-content: space-between;
-          align-items: center;
           margin-bottom: 12px;
-          gap: 8px;
-          flex-wrap: wrap;
         }
         .title {
           font-size: 1.15rem;
           font-weight: 600;
-        }
-        .live-badge {
-          font-size: 0.85rem;
-          padding: 4px 10px;
-          border-radius: 12px;
-          background: var(--secondary-background-color);
-          font-weight: 500;
         }
         .toolbar {
           display: flex;
@@ -729,7 +692,6 @@ class EvohomeScheduleCard extends HTMLElement {
       <ha-card>
         <div class="header">
           <div class="title">${this._config.title}</div>
-          <div class="live-badge" id="live-badge">${this._getLiveSummary(this._selectedEntity)}</div>
         </div>
 
         <div class="toolbar">
@@ -746,8 +708,8 @@ class EvohomeScheduleCard extends HTMLElement {
           <button id="btn-reload" ${busy ? "disabled" : ""}>↻ Reload</button>
         </div>
         <div class="toolbar view-toggle" role="group" aria-label="Schedule view">
-          <button id="view-zone" class="${this._viewMode === "zone" ? "active" : ""}" aria-pressed="${this._viewMode === "zone"}">Week by zone</button>
           <button id="view-day" class="${this._viewMode === "day" ? "active" : ""}" aria-pressed="${this._viewMode === "day"}">Day across zones</button>
+          <button id="view-zone" class="${this._viewMode === "zone" ? "active" : ""}" aria-pressed="${this._viewMode === "zone"}">Week by zone</button>
         </div>
 
         ${

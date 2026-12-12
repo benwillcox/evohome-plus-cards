@@ -30,7 +30,7 @@ experimenting and review changes before saving.
 
 ### Schedule
 
-![Kitchen weekly schedule card](images/schedule.png)
+![Daily schedules across zones](images/schedule.png)
 
 ## Requirements
 
@@ -83,12 +83,19 @@ entities are available.
   or a comparison of current and target temperatures. The temperature
   comparison is an estimate, not confirmed heating demand.
 - A new schedule card selects all recognised Evohome zones and hot-water
-  entities by default; you can change the selection. It needs the Evohome Plus
-  integration to be set up.
+  entities by default; you can change the selection. It opens in Day across
+  zones view, with Week by zone available alongside it. It needs the Evohome
+  Plus integration to be set up.
 
 Mode and zone card icons can be customised using `icon` in the YAML editor.
 Existing zone-card `demand_entity`, `step`, `min`, and `max` YAML settings
 continue to work. Existing YAML `name` settings remain supported.
+
+Zone setpoint changes are sent two seconds after the last adjustment. Select
+the target temperature between the minus and plus buttons to type a value;
+press Enter or leave the field to apply it, or Escape to cancel. Values must be
+within the zone's limits and in 0.5°C increments. Off and Clear discard an
+unsent adjustment; Perm Hold sends it before applying the hold.
 
 ### Zone Off button
 

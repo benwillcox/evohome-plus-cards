@@ -4,17 +4,208 @@ const path = require("node:path");
 const test = require("node:test");
 const vm = require("node:vm");
 
-function cardClass(name) {
+function cardClass(name, globals = {}) {
   const cards = new Map();
   const context = {
     HTMLElement: class { attachShadow() { this.shadowRoot = {}; } },
     customElements: { define: (tag, card) => cards.set(tag, card) },
     window: {},
+    setTimeout,
+    clearTimeout,
+    ...globals,
   };
   const file = path.join(__dirname, "..", "dist", "evohome-plus-cards.js");
   vm.runInNewContext(fs.readFileSync(file, "utf8"), context);
   return cards.get(name);
 }
+
+function fakeTimers() {
+  let now = 0;
+  let nextId = 0;
+  const timers = new Map();
+  return {
+    setTimeout(callback, delay) {
+      const id = ++nextId;
+      timers.set(id, { callback, at: now + delay });
+      return id;
+    },
+    clearTimeout(id) { timers.delete(id); },
+    advance(ms) {
+      const end = now + ms;
+      while (true) {
+        const next = [...timers.entries()].sort((a, b) => a[1].at - b[1].at)[0];
+        if (!next || next[1].at > end) break;
+        now = next[1].at;
+        timers.delete(next[0]);
+        next[1].callback();
+      }
+      now = end;
+    },
+  };
+}
+
+function zoneForSetpoint(timers, callService) {
+  const Zone = cardClass("evohome-zone-card", timers);
+  const card = new Zone();
+  card._config = { entity: "climate.living", min: null, max: null, step: 0.5 };
+  card._hass = { states: { "climate.living": { state: "heat", attributes: {
+    temperature: 20, min_temp: 5, max_temp: 30, preset_mode: "none",
+  } } }, callService };
+  card._render = () => {};
+  return card;
+}
+
+test("zone setpoint clicks debounce and retain optimistic values during state updates", async () => {
+  const timers = fakeTimers();
+  const calls = [];
+  const card = zoneForSetpoint(timers, async (_domain, _service, data) => calls.push(data.temperature));
+  card._setSetpoint(20.5);
+  timers.advance(1500);
+  card._setSetpoint(21);
+  card._syncOptimisticWithState();
+  assert.equal(card._optimistic.targetTemp, 21);
+  timers.advance(1999);
+  await Promise.resolve();
+  assert.deepEqual(calls, []);
+  timers.advance(1);
+  await card._actionQueue;
+  assert.deepEqual(calls, [21]);
+});
+
+test("zone override actions cancel or apply pending setpoints in order", async () => {
+  const timers = fakeTimers();
+  const calls = [];
+  const card = zoneForSetpoint(timers, async (domain, service, data) =>
+    calls.push([domain, service, data.temperature ?? data.setpoint ?? data.preset_mode]));
+  card._setSetpoint(21);
+  card._setPreset("none");
+  await card._actionQueue;
+  timers.advance(2000);
+  assert.deepEqual(calls, [["climate", "set_preset_mode", "none"]]);
+  assert.equal(card._optimistic.targetTemp, 20);
+
+  card._setSetpoint(22);
+  card._setOff();
+  await card._actionQueue;
+  timers.advance(2000);
+  assert.deepEqual(calls[1], ["evohome", "set_zone_override", 5]);
+  assert.equal(calls.length, 2);
+
+  card._setSetpoint(23);
+  card._setPreset("permanent");
+  await card._actionQueue;
+  assert.deepEqual(calls.slice(2), [
+    ["climate", "set_temperature", 23], ["climate", "set_preset_mode", "permanent"],
+  ]);
+});
+
+test("setpoint requests are ordered and failures restore reported state", async () => {
+  const timers = fakeTimers();
+  const calls = [];
+  let release;
+  const card = zoneForSetpoint(timers, (_domain, _service, data) => {
+    calls.push(data.temperature);
+    if (calls.length === 1) return new Promise((resolve) => { release = resolve; });
+    throw new Error("offline");
+  });
+  card._setSetpoint(21);
+  timers.advance(2000);
+  await Promise.resolve();
+  card._setSetpoint(22);
+  timers.advance(2000);
+  assert.deepEqual(calls, [21]);
+  release();
+  await assert.rejects(card._actionQueue, /offline/);
+  await Promise.resolve();
+  assert.deepEqual(calls, [21, 22]);
+  assert.equal(card._optimistic, null);
+  assert.match(card._toast, /failed/);
+});
+
+test("clearing an override skips a setpoint still queued behind an earlier request", async () => {
+  const timers = fakeTimers();
+  const calls = [];
+  let release;
+  const card = zoneForSetpoint(timers, (_domain, service, data) => {
+    calls.push([service, data.temperature ?? data.preset_mode]);
+    if (calls.length === 1) return new Promise((resolve) => { release = resolve; });
+  });
+  card._setSetpoint(21);
+  timers.advance(2000);
+  await Promise.resolve();
+  card._setSetpoint(22);
+  timers.advance(2000);
+  timers.advance(16000);
+  card._syncOptimisticWithState();
+  assert.equal(card._optimistic.targetTemp, 22);
+  card._setPreset("none");
+  release();
+  await card._actionQueue;
+  assert.deepEqual(calls, [["set_temperature", 21], ["set_preset_mode", "none"]]);
+});
+
+test("typed setpoints validate limits and half-degree increments", () => {
+  const timers = fakeTimers();
+  const card = zoneForSetpoint(timers, async () => {});
+  for (const value of ["", "abc", "4.5", "30.5", "20.1"]) {
+    card._editingSetpoint = true;
+    assert.equal(card._finishSetpointEdit({ value }), null);
+    assert.match(card._toast, /Enter a temperature/);
+    assert.equal(card._pendingSetpoint, null);
+  }
+  card._finishSetpointEdit({ value: "20" });
+  assert.equal(card._pendingSetpoint, null);
+  card._finishSetpointEdit({ value: "21.5" });
+  assert.equal(card._pendingSetpoint, 21.5);
+});
+
+test("target editing supports Enter, Escape and blur without committing a stale field", () => {
+  const timers = fakeTimers();
+  const makeElement = () => ({
+    listeners: {},
+    addEventListener(name, fn) { this.listeners[name] = fn; },
+    setAttribute() {},
+    focus() {},
+    select() {},
+    replaceWith(input) { this.input = input; },
+  });
+  const Zone = cardClass("evohome-zone-card", {
+    ...timers,
+    document: { createElement: makeElement },
+  });
+  const card = new Zone();
+  card._config = { entity: "climate.living", min: null, max: null, step: 0.5 };
+  card._hass = { states: { "climate.living": { state: "heat", attributes: {
+    temperature: 20, min_temp: 5, max_temp: 30,
+  } } }, callService: async () => {} };
+  card._render = () => {};
+  const button = makeElement();
+  card.shadowRoot = {
+    querySelector: (selector) => selector === "#btn-target" ? button : null,
+    querySelectorAll: () => [],
+  };
+  card._attachListeners(20);
+  const open = () => {
+    button.listeners.click({ currentTarget: button });
+    return button.input;
+  };
+  const first = open();
+  first.value = "21";
+  first.listeners.blur();
+  first.listeners.keydown({ key: "Escape", preventDefault() {} });
+  const second = open();
+  second.value = "22";
+  timers.advance(0);
+  assert.equal(card._editingSetpoint, second);
+  assert.equal(card._pendingSetpoint, null);
+  second.listeners.keydown({ key: "Enter", preventDefault() {} });
+  assert.equal(card._pendingSetpoint, 22);
+  const third = open();
+  third.value = "23";
+  third.listeners.blur();
+  timers.advance(0);
+  assert.equal(card._pendingSetpoint, 23);
+});
 
 test("zone heat icon follows the original temperature comparison and demand override", () => {
   const Zone = cardClass("evohome-zone-card");
@@ -74,7 +265,7 @@ test("an off zone shows its actual target while retaining the Off indicator", ()
   card.shadowRoot = { querySelector: () => null, querySelectorAll: () => [] };
   card._render();
   assert.match(card.shadowRoot.innerHTML, /aria-label="Current 15\.0°C, target 10\.0°C">15\.0°C → 10\.0°C/);
-  assert.match(card.shadowRoot.innerHTML, /target-pill is-off">OFF/);
+  assert.match(card.shadowRoot.innerHTML, /target-pill is-off"[^>]*>OFF/);
 });
 
 test("zone temperatures use an arrow for current and optimistic target values", () => {

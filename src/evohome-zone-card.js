@@ -24,6 +24,11 @@ class EvohomeZoneCard extends HTMLElement {
     this._optimisticAt = 0;
     this._lastEntityUpdated = null;
     this._rollbackTimer = null;
+    this._setpointTimer = null;
+    this._pendingSetpoint = null;
+    this._actionQueue = Promise.resolve();
+    this._actionVersion = 0;
+    this._editingSetpoint = false;
     this._toast = "";
     this._expanded = false;
     this._rangeHours = 24;
@@ -35,6 +40,13 @@ class EvohomeZoneCard extends HTMLElement {
   setConfig(config) {
     if (!config.entity && !Array.isArray(config.entities)) {
       throw new Error("Please define an 'entity' for evohome-zone-card.");
+    }
+    if (this._config && this._config.entity !== config.entity) {
+      this._cancelPendingSetpoint();
+      clearTimeout(this._rollbackTimer);
+      this._actionVersion++;
+      this._optimistic = null;
+      this._editingSetpoint = false;
     }
     if (Array.isArray(config.entities)) {
       this._config = { ...config, entities: config.entities };
@@ -433,7 +445,7 @@ class EvohomeZoneCard extends HTMLElement {
   }
 
   _syncOptimisticWithState() {
-    if (!this._optimistic) return;
+    if (!this._optimistic || this._pendingSetpoint != null) return;
     const st = this._hass?.states?.[this._config.entity];
     const server = this._getServerValues();
     const targetMatches =
@@ -456,7 +468,7 @@ class EvohomeZoneCard extends HTMLElement {
     }
   }
 
-  _applyOptimistic(patch, actionFn) {
+  _applyOptimistic(patch, actionFn, delay = 0) {
     const server = this._getServerValues();
     const previous = this._optimistic
       ? { ...this._optimistic }
@@ -471,23 +483,33 @@ class EvohomeZoneCard extends HTMLElement {
       _snapshot: previous,
     };
     this._optimisticAt = Date.now();
+    const version = ++this._actionVersion;
     this._toast = "";
     this._render();
 
     clearTimeout(this._rollbackTimer);
-    this._rollbackTimer = setTimeout(() => {
-      if (this._optimistic) {
-        this._optimistic = null;
-        this._toast = "";
-        this._render();
-      }
-    }, 15000);
-
-    Promise.resolve()
-      .then(actionFn)
-      .catch(() => {
+    const run = () => {
+      this._setpointTimer = null;
+      const execute = () => {
+        if (delay && version !== this._actionVersion) return;
+        if (delay) this._pendingSetpoint = null;
+        if (version === this._actionVersion) {
+          this._rollbackTimer = setTimeout(() => {
+            if (this._optimistic) {
+              this._optimistic = null;
+              this._toast = "";
+              this._render();
+            }
+          }, 15000);
+        }
+        return actionFn();
+      };
+      const action = this._actionQueue.then(execute, execute);
+      this._actionQueue = action;
+      action.catch(() => {
+        if (version !== this._actionVersion) return;
         clearTimeout(this._rollbackTimer);
-        this._optimistic = previous;
+        this._optimistic = delay ? null : previous;
         this._toast = "Honeywell failed — restored";
         this._render();
         setTimeout(() => {
@@ -495,11 +517,24 @@ class EvohomeZoneCard extends HTMLElement {
           this._render();
         }, 4000);
       });
+    };
+    if (delay) this._setpointTimer = setTimeout(run, delay);
+    else run();
+  }
+
+  _cancelPendingSetpoint() {
+    clearTimeout(this._setpointTimer);
+    this._setpointTimer = null;
+    const pending = this._pendingSetpoint;
+    this._pendingSetpoint = null;
+    return pending;
   }
 
   _setSetpoint(newTemp) {
     const server = this._getServerValues();
     if (server.targetTemp == null) return;
+    const hass = this._hass;
+    const entity = this._config.entity;
     const clamped = Math.max(
       server.minTemp,
       Math.min(server.maxTemp, Math.round(Number(newTemp) * 2) / 2)
@@ -507,22 +542,34 @@ class EvohomeZoneCard extends HTMLElement {
     const currentPreset = this._optimistic?.presetMode ?? server.presetMode;
     const nextPreset = currentPreset === "none" ? "temporary" : currentPreset;
 
+    this._cancelPendingSetpoint();
+    this._pendingSetpoint = clamped;
     this._applyOptimistic({ targetTemp: clamped, presetMode: nextPreset }, () =>
-      this._hass.callService("climate", "set_temperature", {
-        entity_id: this._config.entity,
+      hass.callService("climate", "set_temperature", {
+        entity_id: entity,
         temperature: clamped,
-      })
+      }), 2000
     );
   }
 
   _setPreset(mode) {
     const normalized = String(mode).toLowerCase();
-    this._applyOptimistic({ presetMode: normalized }, () =>
-      this._hass.callService("climate", "set_preset_mode", {
-        entity_id: this._config.entity,
+    const hass = this._hass;
+    const entity = this._config.entity;
+    const pending = this._cancelPendingSetpoint();
+    if (pending != null && normalized === "none") this._optimistic = null;
+    this._applyOptimistic({ presetMode: normalized }, async () => {
+      if (pending != null && normalized !== "none") {
+        await hass.callService("climate", "set_temperature", {
+          entity_id: entity,
+          temperature: pending,
+        });
+      }
+      return hass.callService("climate", "set_preset_mode", {
+        entity_id: entity,
         preset_mode: mode,
-      })
-    );
+      });
+    });
   }
 
   _setOff() {
@@ -533,9 +580,12 @@ class EvohomeZoneCard extends HTMLElement {
       return;
     }
     if (server.targetTemp == null) return;
+    const hass = this._hass;
+    const entity = this._config.entity;
+    if (this._cancelPendingSetpoint() != null) this._optimistic = null;
     this._applyOptimistic({ targetTemp: server.offTemp, presetMode: "permanent" }, () =>
-      this._hass.callService("evohome", "set_zone_override", {
-        entity_id: this._config.entity,
+      hass.callService("evohome", "set_zone_override", {
+        entity_id: entity,
         setpoint: server.offTemp,
       })
     );
@@ -551,6 +601,7 @@ class EvohomeZoneCard extends HTMLElement {
 
   _render() {
     if (!this.shadowRoot || !this._config) return;
+    if (this._editingSetpoint) return;
     const state = this._hass?.states?.[this._config.entity];
     if (!state || ["unavailable", "unknown"].includes(state.state)) {
       this.shadowRoot.innerHTML = `<ha-card style="padding: 16px; color: var(--primary-text-color);">Evohome entity unavailable: ${this._config.entity}</ha-card>`;
@@ -726,10 +777,25 @@ class EvohomeZoneCard extends HTMLElement {
           text-align: center;
           font-size: 0.85rem;
           font-weight: 600;
+          color: var(--primary-text-color);
+          background: none;
+          border: 0;
+          padding: 0;
+          cursor: pointer;
         }
         .target-pill.is-off {
           color: #64b5f6;
           letter-spacing: 0.03em;
+        }
+        .target-input {
+          width: 52px;
+          box-sizing: border-box;
+          color: var(--primary-text-color);
+          background: var(--secondary-background-color);
+          border: 1px solid var(--divider-color);
+          border-radius: 4px;
+          font: inherit;
+          text-align: center;
         }
         .history-drawer {
           overflow: hidden;
@@ -920,7 +986,7 @@ class EvohomeZoneCard extends HTMLElement {
                 : ""
             }
             <button class="step-btn" id="btn-down" aria-label="Decrease setpoint" ${targetTemp == null ? "disabled" : ""} title="Decrease setpoint">−</button>
-            <span class="target-pill ${isZoneOff ? "is-off" : ""}">${pillText}</span>
+            <button class="target-pill ${isZoneOff ? "is-off" : ""}" id="btn-target" ${targetTemp == null ? "disabled" : ""} aria-label="Edit target temperature" title="Edit target temperature">${pillText}</button>
             <button class="step-btn" id="btn-up" aria-label="Increase setpoint" ${targetTemp == null ? "disabled" : ""} title="Increase setpoint">+</button>
           </div>
         </div>
@@ -1004,20 +1070,79 @@ class EvohomeZoneCard extends HTMLElement {
     });
 
     root.querySelector("#btn-down")?.addEventListener("click", () =>
-      this._setSetpoint(base - this._config.step)
+      this._adjustSetpoint(base, -this._config.step)
     );
     root.querySelector("#btn-up")?.addEventListener("click", () =>
-      this._setSetpoint(base + this._config.step)
+      this._adjustSetpoint(base, this._config.step)
     );
-    root.querySelector("#btn-off")?.addEventListener("click", () =>
-      this._setOff()
-    );
-    root.querySelector("#btn-clear")?.addEventListener("click", () =>
-      this._setPreset("none")
-    );
-    root.querySelector("#btn-perm")?.addEventListener("click", () =>
-      this._setPreset("permanent")
-    );
+    root.querySelector("#btn-target")?.addEventListener("click", (event) => {
+      const input = document.createElement("input");
+      input.className = "target-input";
+      input.type = "number";
+      input.inputMode = "decimal";
+      input.setAttribute("aria-label", "Target temperature in degrees Celsius");
+      input.value = String(targetTemp);
+      this._editingSetpoint = input;
+      event.currentTarget.replaceWith(input);
+      input.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          this._finishSetpointEdit(input);
+        } else if (e.key === "Escape") {
+          e.preventDefault();
+          this._editingSetpoint = false;
+          this._render();
+        }
+      });
+      input.addEventListener("blur", () => {
+        setTimeout(() => {
+          if (this._editingSetpoint === input) this._finishSetpointEdit(input);
+        }, 0);
+      });
+      input.focus();
+      input.select();
+    });
+    root.querySelector("#btn-off")?.addEventListener("click", () => {
+      this._editingSetpoint = false;
+      this._setOff();
+    });
+    root.querySelector("#btn-clear")?.addEventListener("click", () => {
+      this._editingSetpoint = false;
+      this._setPreset("none");
+    });
+    root.querySelector("#btn-perm")?.addEventListener("click", () => {
+      this._editingSetpoint = false;
+      this._setPreset("permanent");
+    });
+  }
+
+  _finishSetpointEdit(input) {
+    this._editingSetpoint = false;
+    const value = input.value.trim() === "" ? NaN : Number(input.value);
+    const server = this._getServerValues();
+    if (!Number.isFinite(value) || value < server.minTemp || value > server.maxTemp ||
+        !Number.isInteger(value * 2)) {
+      this._toast = `Enter a temperature from ${server.minTemp} to ${server.maxTemp} in 0.5°C steps.`;
+      this._render();
+      return null;
+    }
+    this._toast = "";
+    if (value !== Number(this._optimistic?.targetTemp ?? server.targetTemp)) {
+      this._setSetpoint(value);
+    } else {
+      this._render();
+    }
+    return value;
+  }
+
+  _adjustSetpoint(base, adjustment) {
+    if (this._editingSetpoint) {
+      const input = this.shadowRoot.querySelector(".target-input");
+      const value = this._finishSetpointEdit(input);
+      if (value == null) return;
+      base = value;
+    }
+    this._setSetpoint(base + adjustment);
   }
 }
 

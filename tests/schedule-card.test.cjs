@@ -23,8 +23,9 @@ function createCard() {
   return card;
 }
 
-test("schedule shows week bars with a collapsed setpoint editor by default", () => {
+test("week view shows week bars with a collapsed setpoint editor by default", () => {
   const card = createCard();
+  card._viewMode = "zone";
   card._render = Object.getPrototypeOf(card)._render;
   card.shadowRoot = {
     querySelector: () => null,
@@ -56,7 +57,7 @@ test("selecting a zone in day view keeps cached bars instead of blanking", () =>
 });
 
 
-test("day view shows one bar per zone for the selected day", () => {
+test("day view is the default and shows one bar per zone for the selected day", () => {
   const card = createCard();
   card._render = Object.getPrototypeOf(card)._render;
   card.shadowRoot = {
@@ -64,15 +65,32 @@ test("day view shows one bar per zone for the selected day", () => {
     querySelectorAll: () => [],
   };
   card._config = { title: "Schedule", entities: [{ entity: "climate.living" }, { entity: "climate.other" }] };
+  card._hass.states["climate.living"].attributes = { current_temperature: 19.2, temperature: 23.4 };
   card._schedule = schedule();
   card._others = { "climate.other": { days: schedule(), isDhw: false } };
-  card._viewMode = "day";
   card._selectedDay = "Wednesday";
   card._render();
   const html = card.shadowRoot.innerHTML;
+  assert.doesNotMatch(html, /live-badge|19\.2°C → 23\.4°C/);
+  assert.match(html, /id="view-day" class="active" aria-pressed="true"/);
+  assert.ok(html.indexOf('id="view-day"') < html.indexOf('id="view-zone"'));
   assert.equal((html.match(/data-entity="/g) || []).length, 2);
   assert.equal((html.match(/class="bar-track"/g) || []).length, 2);
   assert.doesNotMatch(html, /data-day="/);
+});
+
+test("default day view loads schedules for the other zones", async () => {
+  const card = createCard();
+  card._config = { entities: [{ entity: "climate.living" }, { entity: "climate.other" }] };
+  const calls = [];
+  card._hass.callWS = async (request) => {
+    calls.push(request.service_data.entity_id);
+    return { response: { days: schedule(), is_dhw: false } };
+  };
+  await card._fetchSchedule();
+  await Promise.resolve();
+  assert.deepEqual(calls, ["climate.living", "climate.other"]);
+  assert.ok(card._others["climate.other"].days);
 });
 
 test("schedule card writes and verifies the returned schedule", async () => {
