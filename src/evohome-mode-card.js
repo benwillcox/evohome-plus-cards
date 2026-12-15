@@ -60,6 +60,7 @@ class EvohomeModeCard extends HTMLElement {
     this._pickerCount = 1;
     this._holdTimer = null;
     this._holdTriggered = false;
+    this._faultDetails = null;
   }
 
   setConfig(config) {
@@ -381,6 +382,20 @@ class EvohomeModeCard extends HTMLElement {
       : this._formatServerUntil(server.until);
     const isPending = Boolean(this._optimistic);
     const isDhw = this._config.kind === "dhw";
+    const activeFaults = state.attributes?.status?.active_faults ??
+      state.attributes?.status?.activeFaults;
+    const faultTypes = isDhw && Array.isArray(activeFaults)
+      ? activeFaults.map((fault) =>
+        String(fault?.faultType ?? fault?.fault_type ?? "").replaceAll("_", "").toLowerCase())
+      : [];
+    const warnings = [
+      { key: "battery", icon: "mdi:battery-alert", label: "Low battery in hot water" },
+      { key: "communication", icon: "mdi:alert-circle", label: "Hot water communication fault" },
+    ].filter((warning) => faultTypes.some((fault) =>
+      fault.includes(warning.key === "battery" ? "lowbattery" : "communication")));
+    if (!warnings.some((warning) => warning.key === this._faultDetails)) {
+      this._faultDetails = null;
+    }
 
     const statusText = isDhw
       ? this._getDhwStatusLabel(activeMode, server.curTemp, suffix)
@@ -453,6 +468,26 @@ class EvohomeModeCard extends HTMLElement {
           font-size: 0.68rem;
           opacity: 0.55;
           white-space: nowrap;
+        }
+        .header-right {
+          display: flex;
+          align-items: center;
+          justify-content: flex-end;
+          flex-wrap: wrap;
+          gap: 5px;
+        }
+        .fault-warning {
+          border: 0;
+          padding: 4px;
+          background: transparent;
+          color: #ef5350;
+          cursor: pointer;
+          display: inline-flex;
+          align-items: center;
+        }
+        .fault-detail {
+          color: #ef5350;
+          font-size: 0.78rem;
         }
         .pending-dot {
           width: 6px;
@@ -629,8 +664,18 @@ class EvohomeModeCard extends HTMLElement {
               </div>
             </div>
           </div>
-          ${!this._config.usePresetFallback ? `<span class="hold-hint">Hold or select timer</span>` : ""}
+          <div class="header-right">
+            ${warnings.map((warning) => `
+              <button type="button" class="fault-warning" data-fault="${warning.key}"
+                title="${warning.label}" aria-label="${warning.label}"
+                aria-expanded="${this._faultDetails === warning.key}">
+                <ha-icon icon="${warning.icon}" style="--mdc-icon-size: 18px;"></ha-icon>
+              </button>`).join("")}
+            ${!this._config.usePresetFallback ? `<span class="hold-hint">Hold or select timer</span>` : ""}
+          </div>
         </div>
+        ${this._faultDetails ? `<div class="fault-detail">${warnings.find((warning) =>
+          warning.key === this._faultDetails).label}</div>` : ""}
         <div class="btn-grid">
           ${buttons
             .map((b, idx) => {
@@ -696,6 +741,12 @@ class EvohomeModeCard extends HTMLElement {
   }
 
   _attachListeners(buttons) {
+    this.shadowRoot.querySelectorAll(".fault-warning").forEach((el) => {
+      el.addEventListener("click", () => {
+        this._faultDetails = this._faultDetails === el.dataset.fault ? null : el.dataset.fault;
+        this._render();
+      });
+    });
     this.shadowRoot.querySelectorAll(".mode-btn").forEach((el) => {
       const idx = Number(el.dataset.idx);
       const btnCfg = buttons[idx];

@@ -1,3 +1,4 @@
+// Evohome Plus Cards v1.6.0
 // evohome-plus-editor.js
 {
 class EvohomePlusCardEditor extends HTMLElement {
@@ -343,6 +344,7 @@ class EvohomeModeCard extends HTMLElement {
     this._pickerCount = 1;
     this._holdTimer = null;
     this._holdTriggered = false;
+    this._faultDetails = null;
   }
 
   setConfig(config) {
@@ -664,6 +666,20 @@ class EvohomeModeCard extends HTMLElement {
       : this._formatServerUntil(server.until);
     const isPending = Boolean(this._optimistic);
     const isDhw = this._config.kind === "dhw";
+    const activeFaults = state.attributes?.status?.active_faults ??
+      state.attributes?.status?.activeFaults;
+    const faultTypes = isDhw && Array.isArray(activeFaults)
+      ? activeFaults.map((fault) =>
+        String(fault?.faultType ?? fault?.fault_type ?? "").replaceAll("_", "").toLowerCase())
+      : [];
+    const warnings = [
+      { key: "battery", icon: "mdi:battery-alert", label: "Low battery in hot water" },
+      { key: "communication", icon: "mdi:alert-circle", label: "Hot water communication fault" },
+    ].filter((warning) => faultTypes.some((fault) =>
+      fault.includes(warning.key === "battery" ? "lowbattery" : "communication")));
+    if (!warnings.some((warning) => warning.key === this._faultDetails)) {
+      this._faultDetails = null;
+    }
 
     const statusText = isDhw
       ? this._getDhwStatusLabel(activeMode, server.curTemp, suffix)
@@ -736,6 +752,26 @@ class EvohomeModeCard extends HTMLElement {
           font-size: 0.68rem;
           opacity: 0.55;
           white-space: nowrap;
+        }
+        .header-right {
+          display: flex;
+          align-items: center;
+          justify-content: flex-end;
+          flex-wrap: wrap;
+          gap: 5px;
+        }
+        .fault-warning {
+          border: 0;
+          padding: 4px;
+          background: transparent;
+          color: #ef5350;
+          cursor: pointer;
+          display: inline-flex;
+          align-items: center;
+        }
+        .fault-detail {
+          color: #ef5350;
+          font-size: 0.78rem;
         }
         .pending-dot {
           width: 6px;
@@ -912,8 +948,18 @@ class EvohomeModeCard extends HTMLElement {
               </div>
             </div>
           </div>
-          ${!this._config.usePresetFallback ? `<span class="hold-hint">Hold or select timer</span>` : ""}
+          <div class="header-right">
+            ${warnings.map((warning) => `
+              <button type="button" class="fault-warning" data-fault="${warning.key}"
+                title="${warning.label}" aria-label="${warning.label}"
+                aria-expanded="${this._faultDetails === warning.key}">
+                <ha-icon icon="${warning.icon}" style="--mdc-icon-size: 18px;"></ha-icon>
+              </button>`).join("")}
+            ${!this._config.usePresetFallback ? `<span class="hold-hint">Hold or select timer</span>` : ""}
+          </div>
         </div>
+        ${this._faultDetails ? `<div class="fault-detail">${warnings.find((warning) =>
+          warning.key === this._faultDetails).label}</div>` : ""}
         <div class="btn-grid">
           ${buttons
             .map((b, idx) => {
@@ -979,6 +1025,12 @@ class EvohomeModeCard extends HTMLElement {
   }
 
   _attachListeners(buttons) {
+    this.shadowRoot.querySelectorAll(".fault-warning").forEach((el) => {
+      el.addEventListener("click", () => {
+        this._faultDetails = this._faultDetails === el.dataset.fault ? null : el.dataset.fault;
+        this._render();
+      });
+    });
     this.shadowRoot.querySelectorAll(".mode-btn").forEach((el) => {
       const idx = Number(el.dataset.idx);
       const btnCfg = buttons[idx];
@@ -1178,12 +1230,14 @@ class EvohomeZoneCard extends HTMLElement {
       : null;
     const oldOffSetting = this._offSetting(this._hass);
     const newOffSetting = this._offSetting(hass);
+    const oldBattery = this._batterySensor(this._hass);
+    const newBattery = this._batterySensor(hass);
 
     const firstHass = !this._hass && Boolean(hass);
     this._hass = hass;
 
     if (!firstHass && oldState === newState && oldDemand === newDemand &&
-        oldOffSetting === newOffSetting && !this._optimistic) {
+        oldOffSetting === newOffSetting && oldBattery === newBattery && !this._optimistic) {
       return;
     }
 
@@ -1237,6 +1291,13 @@ class EvohomeZoneCard extends HTMLElement {
     return registered ? hass.states?.[registered[0]] || { state: "unavailable" } : null;
   }
 
+  _batterySensor(hass) {
+    return Object.values(hass?.states || {}).find(
+      (state) => state.attributes?.evohome_plus_low_battery === true &&
+        state.attributes?.source_entity_id === this._config.entity
+    );
+  }
+
   _getServerValues() {
     const st = this._hass?.states?.[this._config.entity];
     const currentTemp = st?.attributes?.current_temperature;
@@ -1264,7 +1325,14 @@ class EvohomeZoneCard extends HTMLElement {
     const hvacMode = String(st?.state || "heat").toLowerCase();
     const hvacAction = String(st?.attributes?.hvac_action || "").toLowerCase();
     const presetMode = String(st?.attributes?.preset_mode || "none").toLowerCase();
-    const activeFaults = st?.attributes?.status?.active_faults || [];
+    const activeFaults = st?.attributes?.status?.active_faults ??
+      st?.attributes?.status?.activeFaults ?? [];
+    const batterySensor = this._batterySensor(this._hass);
+    const lowBattery = batterySensor
+      ? batterySensor.state === "on"
+      : Array.isArray(activeFaults) && activeFaults.some((fault) =>
+        String(fault?.faultType ?? fault?.fault_type ?? "")
+          .replaceAll("_", "").toLowerCase().includes("lowbattery"));
     const setpoints = st?.attributes?.status?.setpoints || {};
     const thisSpTemp = setpoints.this_sp_temp ?? null;
     const nextSpTemp = setpoints.next_sp_temp ?? null;
@@ -1293,6 +1361,7 @@ class EvohomeZoneCard extends HTMLElement {
       hvacAction,
       presetMode,
       activeFaults,
+      lowBattery,
       thisSpTemp,
       nextSpTemp,
       isCallingHeat,
@@ -1500,9 +1569,15 @@ class EvohomeZoneCard extends HTMLElement {
   }
 
   _getStatusOverlay(server, effectivePreset, isZoneOff) {
-    if (Array.isArray(server.activeFaults) && server.activeFaults.length > 0) {
-      const faultType = server.activeFaults[0]?.faultType || "Controller fault";
+    const otherFault = Array.isArray(server.activeFaults) && server.activeFaults.find((fault) =>
+      !String(fault?.faultType ?? fault?.fault_type ?? "")
+        .replaceAll("_", "").toLowerCase().includes("lowbattery"));
+    if (otherFault) {
+      const faultType = otherFault.faultType || otherFault.fault_type || "Controller fault";
       return { icon: "mdi:alert-circle", bg: "#e53935", title: faultType };
+    }
+    if (server.lowBattery) {
+      return { icon: "mdi:battery-alert", bg: "#e53935", title: "Low battery in this zone" };
     }
     if (server.hvacMode === "off" || isZoneOff) {
       return {
@@ -1530,12 +1605,15 @@ class EvohomeZoneCard extends HTMLElement {
       server.thisSpTemp != null &&
       server.nextSpTemp != null &&
       Number(server.targetTemp) === Number(server.nextSpTemp) &&
+      Number.isFinite(Number(server.thisSpTemp)) &&
+      Number.isFinite(Number(server.nextSpTemp)) &&
       Number(server.thisSpTemp) !== Number(server.nextSpTemp)
     ) {
+      const isStart = Number(server.nextSpTemp) > Number(server.thisSpTemp);
       return {
-        icon: "mdi:trending-up",
-        bg: "#ff6f00",
-        title: `Optimum Start (Pre-heating to ${Number(server.nextSpTemp).toFixed(1)}°C)`,
+        icon: isStart ? "mdi:trending-up" : "mdi:trending-down",
+        bg: isStart ? "#ff6f00" : "#43a047",
+        title: `Possible Optimum ${isStart ? "Start" : "Stop"} (target ${Number(server.nextSpTemp).toFixed(1)}°C)`,
       };
     }
     return null;
@@ -2052,7 +2130,7 @@ class EvohomeZoneCard extends HTMLElement {
       <ha-card>
         <div class="top-row">
           <div class="zone-info" id="zone-toggle" role="button" tabindex="0" aria-expanded="${this._expanded}" title="Tap to ${this._expanded ? "hide" : "show"} temperature & heat history">
-            <div class="badge-wrap" title="${overlay ? overlay.title : "Following Schedule"}">
+            <div class="badge-wrap" role="img" aria-label="${overlay ? overlay.title : "Following Schedule"}" title="${overlay ? overlay.title : "Following Schedule"}">
               <div class="badge">
                 <ha-icon icon="${this._config.icon}" style="--mdc-icon-size: 17px;"></ha-icon>
               </div>
@@ -2067,6 +2145,11 @@ class EvohomeZoneCard extends HTMLElement {
             <div class="title-block">
               <div class="title-row">
                 <span class="title">${server.name}</span>
+                ${
+                  server.lowBattery && overlay?.icon !== "mdi:battery-alert"
+                    ? `<span role="img" aria-label="Low battery in this zone" title="Low battery in this zone"><ha-icon icon="mdi:battery-alert" style="--mdc-icon-size: 14px; color: #ef5350;"></ha-icon></span>`
+                    : ""
+                }
                 ${
                   server.isCallingHeat && !isZoneOff
                     ? `<span class="heat-flame" title="Calling for heat"><ha-icon icon="mdi:fire" style="--mdc-icon-size: 14px;"></ha-icon></span>`

@@ -55,6 +55,79 @@ function zoneForSetpoint(timers, callService) {
   return card;
 }
 
+test("zone battery indicators follow their own sensor and preserve other faults", () => {
+  const card = zoneForSetpoint(fakeTimers(), async () => {});
+  const zone = card._hass.states["climate.living"];
+  zone.attributes.status = { active_faults: [
+    { faultType: "OtherFault" },
+    { faultType: "TempZoneActuatorLowBattery" },
+  ] };
+  let server = card._getServerValues();
+  assert.equal(server.lowBattery, true);
+  assert.equal(card._getStatusOverlay(server, "none", false).title, "OtherFault");
+  card._hass.states["binary_sensor.other"] = {
+    state: "off", attributes: {
+      evohome_plus_low_battery: true, source_entity_id: "climate.other",
+    },
+  };
+  assert.equal(card._getServerValues().lowBattery, true);
+  card._hass.states["binary_sensor.living"] = {
+    state: "unknown", attributes: {
+      evohome_plus_low_battery: true, source_entity_id: "climate.living",
+    },
+  };
+  assert.equal(card._getServerValues().lowBattery, false);
+  card._hass.states["binary_sensor.living"].state = "on";
+  server = card._getServerValues();
+  assert.equal(server.lowBattery, true);
+  zone.attributes.status = { activeFaults: [{ fault_type: "TempZoneSensorLowBattery" }] };
+  assert.equal(card._getStatusOverlay(card._getServerValues(), "none", false).icon, "mdi:battery-alert");
+  delete card._hass.states["binary_sensor.living"];
+  assert.equal(card._getServerValues().lowBattery, true);
+});
+
+test("zone card rerenders when only its battery sensor changes", () => {
+  const card = zoneForSetpoint(fakeTimers(), async () => {});
+  const attrs = { evohome_plus_low_battery: true, source_entity_id: "climate.living" };
+  card._hass.states["binary_sensor.living"] = { state: "off", attributes: attrs };
+  let renders = 0;
+  card._render = () => { renders++; };
+  card.hass = { ...card._hass, states: {
+    ...card._hass.states, "binary_sensor.living": { state: "on", attributes: attrs },
+  } };
+  assert.equal(renders, 1);
+  assert.equal(card._getServerValues().lowBattery, true);
+});
+
+test("zone card distinguishes possible optimum start and stop by scheduled temperatures", () => {
+  const card = zoneForSetpoint(fakeTimers(), async () => {});
+  const zone = card._hass.states["climate.living"];
+  zone.attributes.status = { setpoints: { this_sp_temp: 18, next_sp_temp: 20 } };
+  let server = card._getServerValues();
+  let overlay = card._getStatusOverlay(server, "none", false);
+  assert.equal(overlay.icon, "mdi:trending-up");
+  assert.equal(overlay.bg, "#ff6f00");
+  assert.match(overlay.title, /Possible Optimum Start/);
+
+  zone.attributes.temperature = 16;
+  zone.attributes.status.setpoints = { this_sp_temp: 20, next_sp_temp: 16 };
+  server = card._getServerValues();
+  overlay = card._getStatusOverlay(server, "none", false);
+  assert.equal(overlay.icon, "mdi:trending-down");
+  assert.equal(overlay.bg, "#43a047");
+  assert.match(overlay.title, /Possible Optimum Stop/);
+
+  zone.attributes.temperature = 20;
+  assert.equal(card._getStatusOverlay(card._getServerValues(), "none", false), null);
+  zone.attributes.temperature = 16;
+  zone.attributes.status.setpoints.this_sp_temp = 16;
+  assert.equal(card._getStatusOverlay(card._getServerValues(), "none", false), null);
+  zone.attributes.status.setpoints.this_sp_temp = "invalid";
+  assert.equal(card._getStatusOverlay(card._getServerValues(), "none", false), null);
+  zone.attributes.status.setpoints.this_sp_temp = 20;
+  assert.equal(card._getStatusOverlay(card._getServerValues(), "temporary", false).icon, "mdi:hand-pointing-up");
+});
+
 test("zone setpoint clicks debounce and retain optimistic values during state updates", async () => {
   const timers = fakeTimers();
   const calls = [];
@@ -408,6 +481,71 @@ test("multi-zone cards retain separate child instances, settings and updates", (
   assert.equal(card._zoneChildren.get("climate.one"), first);
   assert.equal(card._zoneChildren.get("climate.two"), second);
   assert.equal(card.getCardSize(), 4);
+});
+
+test("hot-water mode card shows independently selectable battery and communication warnings", () => {
+  const Mode = cardClass("evohome-mode-card");
+  const card = new Mode();
+  const buttons = Object.fromEntries(["battery", "communication"].map((fault) => [fault, {
+    dataset: { fault },
+    addEventListener(_name, listener) { this.click = listener; },
+  }]));
+  card.shadowRoot = {
+    innerHTML: "",
+    querySelectorAll(selector) {
+      if (selector !== ".fault-warning") return [];
+      return Object.values(buttons).filter((button) =>
+        this.innerHTML.includes(`data-fault="${button.dataset.fault}"`));
+    },
+    querySelector: () => null,
+  };
+  card.setConfig({ entity: "water_heater.hot" });
+  const hot = { state: "auto", attributes: { status: {
+    dhw_id: "1",
+    active_faults: [{ fault_type: "dhw_sensor_low_battery" }],
+  } } };
+  card.hass = { states: { "water_heater.hot": hot } };
+  assert.match(card.shadowRoot.innerHTML, /data-fault="battery"/);
+  assert.match(card.shadowRoot.innerHTML, /mdi:battery-alert/);
+  assert.doesNotMatch(card.shadowRoot.innerHTML, /data-fault="communication"/);
+  buttons.battery.click();
+  assert.match(card.shadowRoot.innerHTML, /class="fault-detail">Low battery in hot water/);
+
+  hot.attributes.status = { dhw_id: "1", activeFaults: [
+    { faultType: "DhwSensorLowBattery" },
+    { faultType: "DhwSensorCommunicationLost" },
+    { faultType: "SomeOtherFault" },
+  ] };
+  card.hass = { states: { "water_heater.hot": hot } };
+  assert.match(card.shadowRoot.innerHTML, /data-fault="battery"/);
+  assert.match(card.shadowRoot.innerHTML, /data-fault="communication"/);
+  buttons.communication.click();
+  assert.match(card.shadowRoot.innerHTML, /class="fault-detail">Hot water communication fault/);
+  hot.attributes.status.activeFaults = [{ faultType: "DhwSensorLowBattery" }];
+  card.hass = { states: { "water_heater.hot": hot } };
+  assert.doesNotMatch(card.shadowRoot.innerHTML, /data-fault="communication"/);
+  assert.doesNotMatch(card.shadowRoot.innerHTML, /class="fault-detail">/);
+  hot.attributes.status.activeFaults = [];
+  card.hass = { states: { "water_heater.hot": hot } };
+  assert.doesNotMatch(card.shadowRoot.innerHTML, /data-fault="battery"/);
+
+  hot.attributes.status.activeFaults = [{ faultType: "DhwSensorCommunicationLost" }];
+  hot.state = "unavailable";
+  card.hass = { states: { "water_heater.hot": hot } };
+  assert.match(card.shadowRoot.innerHTML, /Evohome entity unavailable/);
+  assert.doesNotMatch(card.shadowRoot.innerHTML, /data-fault="communication"/);
+});
+
+test("controller mode card does not display hot-water warnings", () => {
+  const Mode = cardClass("evohome-mode-card");
+  const card = new Mode();
+  card.shadowRoot = { querySelectorAll: () => [], querySelector: () => null };
+  card.setConfig({ entity: "climate.controller" });
+  card.hass = { states: { "climate.controller": { state: "heat", attributes: { status: {
+    activeFaults: [{ faultType: "SensorLowBattery" }, { faultType: "CommunicationLost" }],
+  } } } } };
+  assert.doesNotMatch(card.shadowRoot.innerHTML, /data-fault="battery"/);
+  assert.doesNotMatch(card.shadowRoot.innerHTML, /data-fault="communication"/);
 });
 
 test("timed hot-water failure does not fall back to an untimed override", async () => {

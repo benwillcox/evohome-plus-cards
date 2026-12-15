@@ -1,5 +1,7 @@
 # Evohome Plus Cards
 
+Current build version: **1.6.0**.
+
 Dashboard cards for Honeywell Evohome in Home Assistant:
 
 - **Mode card:** control system mode and hot water, including timed overrides.
@@ -96,6 +98,19 @@ the target temperature between the minus and plus buttons to type a value;
 press Enter or leave the field to apply it, or Escape to cancel. Values must be
 within the zone's limits and in 0.5°C increments. Off and Clear discard an
 unsent adjustment; Perm Hold sends it before applying the hold.
+
+The zone card can indicate a possible Optimum Start or Stop when the target
+changes early to the next scheduled temperature. This is an estimate based on
+the schedule, not confirmation from the controller.
+
+The zone card shows a battery warning when Evohome reports a low-battery fault.
+With Evohome Plus installed, it uses the matching zone battery sensor; otherwise
+it uses the zone's reported fault list directly. The warning identifies a
+zone, not necessarily an individual radiator valve. Other faults continue to
+show their own warning. Battery notifications are configured in Evohome Plus.
+The hot-water mode card shows icons for reported low-battery and communication
+faults. Select an icon to see its meaning; the icons clear when Evohome reports
+that the faults have cleared.
 
 ### Zone Off button
 

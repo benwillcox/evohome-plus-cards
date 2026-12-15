@@ -8,7 +8,7 @@ const files = [
   "evohome-zone-card.js",
   "evohome-schedule-card.js",
 ];
-const bundle = files.map((file) => {
+const bundle = "// Evohome Plus Cards v1.6.0\n" + files.map((file) => {
   const source = fs.readFileSync(path.join(root, "src", file), "utf8").replace(/\r\n/g, "\n");
   return `// ${file}\n{\n${source.trimEnd()}\n}\n`;
 }).join("\n");
